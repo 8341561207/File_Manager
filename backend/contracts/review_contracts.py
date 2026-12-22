@@ -1,19 +1,56 @@
-"""Shared review decision contracts consumed by API and audit modules."""
+"""Shared review and approval contracts."""
+
 from datetime import datetime
-from uuid import UUID
-from pydantic import BaseModel, ConfigDict
-from backend.contracts.common import ReviewDecisionType
 
-class ReviewDecision(BaseModel):
+from backend.contracts.common import (
+    EntityId,
+    ReviewDecisionType,
+    SharedContract,
+)
+
+
+class ReviewItem(SharedContract):
+    """Validation result presented to a reviewer."""
+
     contract_version: str = "1.0"
-    review_id: UUID
-    validation_run_id: UUID
-    client_id: UUID
-    file_id: UUID
-    standard_version_id: UUID
-    decision: ReviewDecisionType
-    reason: str
-    reviewed_by: UUID
-    decided_at: datetime
 
-    model_config = ConfigDict(from_attributes=True)
+    review_id: EntityId
+    validation_run_id: EntityId
+    client_id: EntityId
+    file_id: EntityId
+    standard_version_id: EntityId
+
+    review_status: str
+    created_at: datetime
+
+
+class ReviewDecisionRequest(SharedContract):
+    """Decision submitted by an authorized reviewer."""
+
+    contract_version: str = "1.0"
+
+    review_id: EntityId
+    validation_run_id: EntityId
+    client_id: EntityId
+    file_id: EntityId
+    standard_version_id: EntityId
+
+    decision: ReviewDecisionType
+    decision_reason: str | None = None
+
+
+class ReviewDecisionResponse(SharedContract):
+    """Recorded review decision returned by the backend."""
+
+    contract_version: str = "1.0"
+
+    review_id: EntityId
+    validation_run_id: EntityId
+    client_id: EntityId
+    file_id: EntityId
+    standard_version_id: EntityId
+
+    decision: ReviewDecisionType
+    decision_reason: str | None = None
+    reviewed_by: EntityId
+    reviewed_at: datetime

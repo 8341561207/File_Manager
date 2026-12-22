@@ -1,28 +1,56 @@
-"""Shared validation contracts consumed by Member 3."""
-from datetime import datetime
-from uuid import UUID
-from pydantic import BaseModel, ConfigDict, Field
-from backend.contracts.common import ValidationStatus
+"""Shared validation contracts used by the validation module."""
 
-class ValidationIssue(BaseModel):
-    issue_code: str
-    description: str
+from datetime import datetime
+
+from pydantic import Field
+
+from backend.contracts.common import (
+    ConfidenceLevel,
+    EntityId,
+    SharedContract,
+    ValidationStatus,
+)
+from backend.contracts.file_contracts import FileContext
+
+
+class ValidationRequest(SharedContract):
+    """Request to validate an uploaded file against its client standard."""
+
+    contract_version: str = "1.0"
+    file_context: FileContext
+
+
+class ValidationIssue(SharedContract):
+    """A structural or semantic issue found during validation."""
+
+    issue_id: EntityId
+    issue_type: str
+
     expected_column: str | None = None
     actual_column: str | None = None
-    evidence: dict | None = None
-    suggested_column: str | None = None
-    llm_equivalence_result: bool | None = None
-    llm_confidence: str | None = None
-    llm_explanation: str | None = None
 
-class ValidationResult(BaseModel):
+    expected_data_type: str | None = None
+    actual_data_type: str | None = None
+
+    column_position: int | None = None
+    semantic_suggestion: str | None = None
+    confidence: ConfidenceLevel | None = None
+
+    explanation: str
+    requires_review: bool = False
+
+
+class ValidationResult(SharedContract):
+    """Complete validation result returned by the validation module."""
+
     contract_version: str = "1.0"
-    validation_run_id: UUID
-    client_id: UUID
-    file_id: UUID
-    standard_version_id: UUID
+
+    validation_run_id: EntityId
+    client_id: EntityId
+    file_id: EntityId
+    standard_version_id: EntityId
+
     overall_status: ValidationStatus
     issues: list[ValidationIssue] = Field(default_factory=list)
-    created_at: datetime
 
-    model_config = ConfigDict(from_attributes=True)
+    created_at: datetime
