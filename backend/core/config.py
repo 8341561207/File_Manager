@@ -1,11 +1,11 @@
 """Shared application settings."""
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 
 class Settings(BaseSettings):
     app_name: str = "Client File Validation API"
     environment: str = "development"
-    database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/client_file_validation"
+    database_url: str
     storage_backend: str = "local"
     local_storage_path: str = "./.storage"
     max_upload_size_mb: int = 25
@@ -13,11 +13,38 @@ class Settings(BaseSettings):
     b2_application_key: str | None = None
     b2_bucket_name: str | None = None
     b2_endpoint_url: str | None = None
-    jwt_secret_key: str = "CHANGE_ME_FOR_LOCAL_DEVELOPMENT"
+    jwt_secret_key: str
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    @field_validator("jwt_secret_key")
+    @classmethod
+    def validate_jwt_secret_key(cls, value: str) -> str:
+        normalized = value.strip()
+        placeholders = {
+            "change_me",
+            "change_me_for_local_development",
+            "paste_your_generated_key_here",
+            "secret",
+            "your-secret-key",
+            "your_secret_key",
+        }
+        if not normalized or normalized.casefold() in placeholders:
+            raise ValueError(
+                "JWT_SECRET_KEY must be configured with a non-placeholder value."
+            )
+        return normalized
+
+    @field_validator("database_url")
+    @classmethod
+    def validate_database_url(cls, value: str) -> str:
+        if not value.startswith("postgresql+psycopg://"):
+            raise ValueError(
+                "DATABASE_URL must use the postgresql+psycopg:// scheme."
+            )
+        return value
 
     @model_validator(mode="after")
     def validate_storage_configuration(self):

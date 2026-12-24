@@ -2,8 +2,6 @@
 import uuid
 from io import BytesIO
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
-from backend.database.session import engine
 from backend.database.models.clients import Client
 from backend.database.models.files import File
 from backend.database.models.client_current_standard import ClientCurrentStandard
@@ -14,19 +12,6 @@ from backend.file_management.storage import LocalStorage
 from backend.file_management.client_service import register_client
 from backend.file_management.upload import upload_file
 from backend.file_management.retrieval import get_file
-
-@pytest.fixture
-async def db():
-    connection = await engine.connect()
-    transaction = await connection.begin()
-    session = AsyncSession(bind=connection, expire_on_commit=False,
-                           join_transaction_mode="create_savepoint")
-    try:
-        yield session
-    finally:
-        await session.close()
-        await transaction.rollback()
-        await connection.close()
 
 @pytest.mark.asyncio
 async def test_standard_activation_physical_table_rollback_and_exact_retrieval(db, tmp_path):
