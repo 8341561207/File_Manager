@@ -94,6 +94,8 @@ async def test_async_client_upload_duplicate_lookup_and_file_retrieval(db, tmp_p
     with retrieved.content as stream:
         assert stream.read() == b"Name\nRavi\n"
     duplicate = await upload_file(db, client_id=client.client_id, filename="another.csv",
-                                  content=BytesIO(b"Name\nRavi\n"), file_type="SUBMISSION",
+                                  content=BytesIO(b"Name\nRavi\n"), file_type="STANDARD",
                                   uploaded_by=uuid.uuid4(), storage=storage)
     assert duplicate.duplicate is not None
+    assert duplicate.file.file_id == uploaded.file.file_id
+    assert duplicate.file.filename == "client_data.csv"

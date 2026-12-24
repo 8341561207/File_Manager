@@ -125,11 +125,13 @@ def extract_records(content: BinaryIO, file_format: str) -> list[ExtractedRecord
 
 async def upload_file(db: AsyncSession, *, client_id, filename: str, content: BinaryIO, file_type: str,
                       uploaded_by: uuid.UUID, storage: ObjectStorage | None = None, reject_duplicate: bool = False,
-                      duplicate_scope: str = "client_and_type") -> UploadOutcome:
+                      duplicate_scope: str = "client") -> UploadOutcome:
     if uploaded_by is None:
         raise ValueError("uploaded_by is required by the shared file contract.")
     if file_type not in {"STANDARD", "SUBMISSION"}:
         raise ValueError("file_type must be STANDARD or SUBMISSION.")
+    if not filename or len(filename) > 255:
+        raise ValueError("filename must contain 1 to 255 characters.")
     digest, size, fmt = await asyncio.to_thread(hash_and_validate, content, filename)
     if duplicate_scope not in {"global", "client", "client_and_type"}:
         raise ValueError("duplicate_scope must be global, client, or client_and_type.")
@@ -137,16 +139,18 @@ async def upload_file(db: AsyncSession, *, client_id, filename: str, content: Bi
     if duplicate_scope == "client_and_type":
         duplicate_kwargs["file_type"] = file_type
     duplicate = await find_duplicate(db, digest, **duplicate_kwargs)
-    if duplicate and reject_duplicate:
+    if duplicate:
         from backend.core.exceptions import DuplicateFileError
-        raise DuplicateFileError("An identical file already exists in the configured scope.")
+        if reject_duplicate:
+            raise DuplicateFileError("This file already exists. No need to duplicate the data.")
+        return UploadOutcome(duplicate, duplicate)
     storage = storage or get_storage()
     file_id = uuid.uuid4()
     key = f"clients/{client_id}/{file_id.hex}.{fmt.lower()}"
     content.seek(0)
     await asyncio.to_thread(storage.upload, key, content,
                             "text/csv" if fmt == "CSV" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    record = File(file_id=file_id, client_id=client_id, filename=PurePath(filename).name[:255], file_hash=digest,
+    record = File(file_id=file_id, client_id=client_id, filename=filename, file_hash=digest,
                   file_format=fmt, storage_key=key, file_type=file_type, file_size=size,
                   uploaded_by=uploaded_by, file_status="UPLOADED")
     try:
