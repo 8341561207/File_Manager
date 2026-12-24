@@ -12,7 +12,7 @@ from backend.database.base import Base
 class Client(Base):
     __tablename__ = "clients"
 
-    id: Mapped[uuid.UUID] = mapped_column(
+    client_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
@@ -46,7 +46,7 @@ class Client(Base):
 
     def __repr__(self) -> str:
         return (
-            f"<Client(id={self.id}, "
+            f"<Client(client_id={self.client_id}, "
             f"name={self.client_name}, "
             f"prefix={self.client_prefix})>"
         )
