@@ -1,4 +1,5 @@
 from unittest.mock import AsyncMock, MagicMock
+import threading
 
 import pytest
 
@@ -228,3 +229,25 @@ async def test_rejects_llm_response_with_changed_column_names():
     assert result.status == "unavailable"
     assert result.suggestions == []
     assert "different from the input" in result.errors[0]
+
+
+@pytest.mark.asyncio
+async def test_candidate_filtering_runs_in_worker_thread(monkeypatch):
+    loop_thread_id = threading.get_ident()
+    candidate_thread_ids = []
+
+    def find_candidates(*_args, **_kwargs):
+        candidate_thread_ids.append(threading.get_ident())
+        return []
+
+    monkeypatch.setattr(
+        "backend.validation.semantic_matcher._find_candidate_pairs",
+        find_candidates,
+    )
+    result = await suggest_semantic_matches(
+        make_schema("ABC", [("Employee_ID", "string")]),
+        make_schema("ABC", [("Employee_ID", "string")]),
+    )
+
+    assert result.status == "completed"
+    assert candidate_thread_ids[0] != loop_thread_id

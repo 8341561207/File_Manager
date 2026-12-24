@@ -2,10 +2,12 @@
 """Tests for CSV and XLSX file extraction."""
 
 import io
+import threading
 
 import pytest
 from openpyxl import Workbook
 
+from backend.validation import extractor
 from backend.validation.extractor import (
     FileExtractionError,
     extract_file_data,
@@ -142,3 +144,31 @@ async def test_extract_semicolon_separated_csv():
 async def test_extract_rejects_invalid_xlsx():
     with pytest.raises(FileExtractionError, match="Unable to read XLSX"):
         await extract_file_data(b"not an excel file", ".xlsx")
+
+
+@pytest.mark.asyncio
+async def test_csv_parser_runs_in_worker_thread(monkeypatch):
+    loop_thread_id = threading.get_ident()
+    parser_thread_ids = []
+
+    def parser(_content):
+        parser_thread_ids.append(threading.get_ident())
+        return {"columns": [], "records": [], "total_records": 0}
+
+    monkeypatch.setattr(extractor, "_extract_csv", parser)
+
+    result = await extract_file_data(b"header\n", ".csv")
+
+    assert result["records"] == []
+    assert parser_thread_ids[0] != loop_thread_id
+
+
+@pytest.mark.asyncio
+async def test_csv_parser_worker_exception_is_propagated(monkeypatch):
+    def parser(_content):
+        raise FileExtractionError("worker parse failed")
+
+    monkeypatch.setattr(extractor, "_extract_csv", parser)
+
+    with pytest.raises(FileExtractionError, match="worker parse failed"):
+        await extract_file_data(b"header\n", ".csv")

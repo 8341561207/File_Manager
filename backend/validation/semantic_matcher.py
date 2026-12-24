@@ -5,6 +5,7 @@ Python filters candidate pairs first. Groq only evaluates whether
 the eligible column names are semantically equivalent.
 """
 
+import asyncio
 import os
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
@@ -216,10 +217,11 @@ async def suggest_semantic_matches(
     LLM failures are recorded and do not stop the overall validation.
     """
 
-    candidate_pairs = _find_candidate_pairs(
-        standard_schema=standard_schema,
-        uploaded_schema=uploaded_schema,
-        similarity_threshold=similarity_threshold,
+    candidate_pairs = await asyncio.to_thread(
+        _find_candidate_pairs,
+        standard_schema,
+        uploaded_schema,
+        similarity_threshold,
     )
 
     if not candidate_pairs:

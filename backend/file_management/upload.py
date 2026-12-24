@@ -1,5 +1,6 @@
 """File validation, extraction helpers, and compensating upload workflow."""
 from __future__ import annotations
+import asyncio
 import csv
 import hashlib
 import io
@@ -13,7 +14,7 @@ from decimal import Decimal
 from pathlib import PurePath
 from typing import Any, BinaryIO
 import pandas as pd
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 from backend.core.config import settings
 from backend.core.exceptions import FileSizeExceededError, InvalidFileContentError, StorageError, UnsupportedFileError
 from backend.database.models.files import File
@@ -122,18 +123,20 @@ def extract_records(content: BinaryIO, file_format: str) -> list[ExtractedRecord
     json.dumps([r.values for r in records], ensure_ascii=False, allow_nan=False)
     return records
 
-def upload_file(db: Session, *, client_id, filename: str, content: BinaryIO, file_type: str,
-                uploaded_by=None, storage: ObjectStorage | None = None, reject_duplicate: bool = False,
-                duplicate_scope: str = "client_and_type") -> UploadOutcome:
+async def upload_file(db: AsyncSession, *, client_id, filename: str, content: BinaryIO, file_type: str,
+                      uploaded_by: uuid.UUID, storage: ObjectStorage | None = None, reject_duplicate: bool = False,
+                      duplicate_scope: str = "client_and_type") -> UploadOutcome:
+    if uploaded_by is None:
+        raise ValueError("uploaded_by is required by the shared file contract.")
     if file_type not in {"STANDARD", "SUBMISSION"}:
         raise ValueError("file_type must be STANDARD or SUBMISSION.")
-    digest, size, fmt = hash_and_validate(content, filename)
+    digest, size, fmt = await asyncio.to_thread(hash_and_validate, content, filename)
     if duplicate_scope not in {"global", "client", "client_and_type"}:
         raise ValueError("duplicate_scope must be global, client, or client_and_type.")
     duplicate_kwargs = {"client_id": client_id} if duplicate_scope != "global" else {}
     if duplicate_scope == "client_and_type":
         duplicate_kwargs["file_type"] = file_type
-    duplicate = find_duplicate(db, digest, **duplicate_kwargs)
+    duplicate = await find_duplicate(db, digest, **duplicate_kwargs)
     if duplicate and reject_duplicate:
         from backend.core.exceptions import DuplicateFileError
         raise DuplicateFileError("An identical file already exists in the configured scope.")
@@ -141,17 +144,18 @@ def upload_file(db: Session, *, client_id, filename: str, content: BinaryIO, fil
     file_id = uuid.uuid4()
     key = f"clients/{client_id}/{file_id.hex}.{fmt.lower()}"
     content.seek(0)
-    storage.upload(key, content, "text/csv" if fmt == "CSV" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    record = File(id=file_id, client_id=client_id, filename=PurePath(filename).name[:255], file_hash=digest,
+    await asyncio.to_thread(storage.upload, key, content,
+                            "text/csv" if fmt == "CSV" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    record = File(file_id=file_id, client_id=client_id, filename=PurePath(filename).name[:255], file_hash=digest,
                   file_format=fmt, storage_key=key, file_type=file_type, file_size=size,
                   uploaded_by=uploaded_by, file_status="UPLOADED")
     try:
         db.add(record)
-        db.commit()
+        await db.commit()
     except Exception:
-        db.rollback()
+        await db.rollback()
         try:
-            storage.delete(key)
+            await asyncio.to_thread(storage.delete, key)
         except Exception:
             logger.exception("Could not remove orphaned object after file metadata persistence failure; file_id=%s", file_id)
         raise

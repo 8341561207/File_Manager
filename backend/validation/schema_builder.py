@@ -20,9 +20,8 @@ def _is_empty(value: Any) -> bool:
     )
 
 
-async def infer_data_type(value: Any) -> NormalizedDataType:
-    """Infer a normalized data type from one value."""
-
+def _infer_data_type_sync(value: Any) -> NormalizedDataType:
+    """Synchronous implementation used by the worker-thread wrappers."""
     if _is_empty(value):
         return "unknown"
 
@@ -84,7 +83,12 @@ async def infer_data_type(value: Any) -> NormalizedDataType:
     return "string"
 
 
-async def _infer_majority_type(
+async def infer_data_type(value: Any) -> NormalizedDataType:
+    """Infer one value without running type parsing on the event loop."""
+    return await asyncio.to_thread(_infer_data_type_sync, value)
+
+
+def _infer_majority_type_sync(
     values: list[Any],
 ) -> NormalizedDataType:
     """Select the most frequent non-empty data type in a column."""
@@ -96,9 +100,7 @@ async def _infer_majority_type(
     if not non_empty_values:
         return "unknown"
 
-    inferred_types = await asyncio.gather(
-        *(infer_data_type(value) for value in non_empty_values)
-    )
+    inferred_types = [_infer_data_type_sync(value) for value in non_empty_values]
 
     type_counts = Counter(inferred_types)
 
@@ -115,6 +117,13 @@ async def _infer_majority_type(
         return "unknown"
 
     return majority_types[0]
+
+
+async def _infer_majority_type(
+    values: list[Any],
+) -> NormalizedDataType:
+    """Infer a column's majority type off the event loop."""
+    return await asyncio.to_thread(_infer_majority_type_sync, values)
 
 
 def _build_schema(
@@ -141,11 +150,11 @@ def _build_schema(
     )
 
 
-async def build_file_schema(
+def _build_file_schema_sync(
     extracted_data: dict,
     client_prefix: str,
 ) -> FileSchema:
-    """Asynchronously build a schema using all extracted records."""
+    """Validate extracted data and build a schema in a worker thread."""
 
     if not isinstance(extracted_data, dict):
         raise ValueError("Extracted data must be a dictionary.")
@@ -180,15 +189,25 @@ async def build_file_schema(
         for column in columns
     ]
 
-    inferred_types = await asyncio.gather(
-        *[
-            _infer_majority_type(values)
-            for values in column_values
-        ]
-    )
+    inferred_types = [
+        _infer_majority_type_sync(values)
+        for values in column_values
+    ]
 
     return _build_schema(
         extracted_data,
         client_prefix,
         inferred_types,
+    )
+
+
+async def build_file_schema(
+    extracted_data: dict,
+    client_prefix: str,
+) -> FileSchema:
+    """Build a generic file schema without blocking the event loop."""
+    return await asyncio.to_thread(
+        _build_file_schema_sync,
+        extracted_data,
+        client_prefix,
     )
