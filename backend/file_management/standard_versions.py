@@ -11,7 +11,7 @@ from backend.database.models.current_standard_files import CurrentStandardFile
 async def activate_approved_standard(db: AsyncSession, *, file_id, client_id, approved_by=None) -> StandardFileVersion:
     """Call only after Member 3 has authorized and recorded approval."""
     try:
-        client = await db.scalar(select(Client).where(Client.id == client_id).with_for_update())
+        client = await db.scalar(select(Client).where(Client.client_id == client_id).with_for_update())
         file = await db.get(File, file_id)
         if client is None or file is None or file.client_id != client_id or file.file_type != "STANDARD":
             raise StandardVersionNotFoundError("Standard file was not found for this client.")
@@ -32,16 +32,16 @@ async def activate_approved_standard(db: AsyncSession, *, file_id, client_id, ap
         if version.status != "APPROVED":
             raise StandardNotApprovedError("Only an approved standard can be activated.")
         if current is None:
-            current = ClientCurrentStandard(client_id=client_id, standard_version_id=version.id)
+            current = ClientCurrentStandard(client_id=client_id, standard_version_id=version.standard_version_id)
             db.add(current)
         else:
-            current.standard_version_id = version.id
+            current.standard_version_id = version.standard_version_id
         mirror = await db.get(CurrentStandardFile, client_id)
         if mirror is None:
-            mirror = CurrentStandardFile(client_id=client_id, standard_version_id=version.id, file_id=file_id)
+            mirror = CurrentStandardFile(client_id=client_id, standard_version_id=version.standard_version_id, file_id=file_id)
             db.add(mirror)
         else:
-            mirror.standard_version_id = version.id
+            mirror.standard_version_id = version.standard_version_id
             mirror.file_id = file_id
         await db.commit()
         await db.refresh(version)
@@ -53,9 +53,9 @@ async def activate_approved_standard(db: AsyncSession, *, file_id, client_id, ap
 async def rollback_standard(db: AsyncSession, *, client_id, standard_version_id) -> StandardFileVersion:
     """Move both current-standard representations to an exact earlier version."""
     try:
-        await db.scalar(select(Client).where(Client.id == client_id).with_for_update())
+        await db.scalar(select(Client).where(Client.client_id == client_id).with_for_update())
         version = await db.scalar(select(StandardFileVersion).where(
-            StandardFileVersion.id == standard_version_id,
+            StandardFileVersion.standard_version_id == standard_version_id,
             StandardFileVersion.client_id == client_id,
         ))
         if version is None:
@@ -64,16 +64,16 @@ async def rollback_standard(db: AsyncSession, *, client_id, standard_version_id)
             raise StandardNotApprovedError("Only an approved standard can be made current.")
         current = await db.get(ClientCurrentStandard, client_id)
         if current is None:
-            current = ClientCurrentStandard(client_id=client_id, standard_version_id=version.id)
+            current = ClientCurrentStandard(client_id=client_id, standard_version_id=version.standard_version_id)
             db.add(current)
         else:
-            current.standard_version_id = version.id
+            current.standard_version_id = version.standard_version_id
         mirror = await db.get(CurrentStandardFile, client_id)
         if mirror is None:
-            mirror = CurrentStandardFile(client_id=client_id, standard_version_id=version.id, file_id=version.file_id)
+            mirror = CurrentStandardFile(client_id=client_id, standard_version_id=version.standard_version_id, file_id=version.file_id)
             db.add(mirror)
         else:
-            mirror.standard_version_id = version.id
+            mirror.standard_version_id = version.standard_version_id
             mirror.file_id = version.file_id
         await db.commit()
         return version

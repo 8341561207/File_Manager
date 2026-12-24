@@ -37,40 +37,42 @@ async def test_standard_activation_physical_table_rollback_and_exact_retrieval(d
     standards = []
     for body in (b"first", b"second"):
         file_id = uuid.uuid4()
-        key = f"clients/{client.id}/{file_id.hex}.csv"
+        key = f"clients/{client.client_id}/{file_id.hex}.csv"
         storage.upload(key, BytesIO(body), "text/csv")
-        file = File(id=file_id, client_id=client.id, filename="standard.csv", file_hash=uuid.uuid4().hex,
-                    file_format="CSV", storage_key=key, file_type="STANDARD", file_size=len(body), file_status="UPLOADED")
+        file = File(file_id=file_id, client_id=client.client_id, filename="standard.csv", file_hash=uuid.uuid4().hex,
+                    file_format="CSV", storage_key=key, file_type="STANDARD", file_size=len(body),
+                    uploaded_by=uuid.uuid4(), file_status="UPLOADED")
         db.add(file)
         await db.flush()
-        standards.append(await activate_approved_standard(db, file_id=file.id, client_id=client.id))
-    current = await get_current_standard_version(db, client.id)
-    assert current.id == standards[1].id
-    assert (await db.get(ClientCurrentStandard, client.id)).standard_version_id == standards[1].id
-    mirror = await db.get(CurrentStandardFile, client.id)
-    assert mirror.standard_version_id == standards[1].id
+        standards.append(await activate_approved_standard(db, file_id=file.file_id, client_id=client.client_id))
+    current = await get_current_standard_version(db, client.client_id)
+    assert current.standard_version_id == standards[1].standard_version_id
+    assert (await db.get(ClientCurrentStandard, client.client_id)).standard_version_id == standards[1].standard_version_id
+    mirror = await db.get(CurrentStandardFile, client.client_id)
+    assert mirror.standard_version_id == standards[1].standard_version_id
     assert mirror.file_id == standards[1].file_id
-    retrieved = await get_standard_file(db, standards[0].id, client.id, storage=storage)
+    retrieved = await get_standard_file(db, standards[0].standard_version_id, client.client_id, storage=storage)
     with retrieved.content as stream:
         assert stream.read() == b"first"
-    await rollback_standard(db, client_id=client.id, standard_version_id=standards[0].id)
-    assert (await get_current_standard_version(db, client.id)).id == standards[0].id
-    context = await get_validation_context(db, file_id=standards[1].file_id, client_id=client.id,
-                                           standard_version_id=standards[0].id)
-    assert context.standard_version_id == standards[0].id
+    await rollback_standard(db, client_id=client.client_id, standard_version_id=standards[0].standard_version_id)
+    assert (await get_current_standard_version(db, client.client_id)).standard_version_id == standards[0].standard_version_id
+    context = await get_validation_context(db, file_id=standards[1].file_id, client_id=client.client_id,
+                                           standard_version_id=standards[0].standard_version_id)
+    assert context.standard_version_id == standards[0].standard_version_id
 
 @pytest.mark.asyncio
 async def test_async_client_upload_duplicate_lookup_and_file_retrieval(db, tmp_path):
     client = await register_client(db, "upload test", f"U{uuid.uuid4().hex[:12]}")
     storage = LocalStorage(tmp_path)
     source = BytesIO(b"Name\nRavi\n")
-    uploaded = await upload_file(db, client_id=client.id, filename="client_data.csv", content=source,
-                                 file_type="SUBMISSION", storage=storage)
+    uploaded = await upload_file(db, client_id=client.client_id, filename="client_data.csv", content=source,
+                                 file_type="SUBMISSION", uploaded_by=uuid.uuid4(), storage=storage)
     assert uploaded.file.file_format == "CSV"
     assert uploaded.duplicate is None
-    retrieved = await get_file(db, uploaded.file.id, client.id, storage=storage)
+    retrieved = await get_file(db, uploaded.file.file_id, client.client_id, storage=storage)
     with retrieved.content as stream:
         assert stream.read() == b"Name\nRavi\n"
-    duplicate = await upload_file(db, client_id=client.id, filename="another.csv",
-                                  content=BytesIO(b"Name\nRavi\n"), file_type="SUBMISSION", storage=storage)
+    duplicate = await upload_file(db, client_id=client.client_id, filename="another.csv",
+                                  content=BytesIO(b"Name\nRavi\n"), file_type="SUBMISSION",
+                                  uploaded_by=uuid.uuid4(), storage=storage)
     assert duplicate.duplicate is not None

@@ -124,8 +124,10 @@ def extract_records(content: BinaryIO, file_format: str) -> list[ExtractedRecord
     return records
 
 async def upload_file(db: AsyncSession, *, client_id, filename: str, content: BinaryIO, file_type: str,
-                      uploaded_by=None, storage: ObjectStorage | None = None, reject_duplicate: bool = False,
+                      uploaded_by: uuid.UUID, storage: ObjectStorage | None = None, reject_duplicate: bool = False,
                       duplicate_scope: str = "client_and_type") -> UploadOutcome:
+    if uploaded_by is None:
+        raise ValueError("uploaded_by is required by the shared file contract.")
     if file_type not in {"STANDARD", "SUBMISSION"}:
         raise ValueError("file_type must be STANDARD or SUBMISSION.")
     digest, size, fmt = await asyncio.to_thread(hash_and_validate, content, filename)
@@ -144,7 +146,7 @@ async def upload_file(db: AsyncSession, *, client_id, filename: str, content: Bi
     content.seek(0)
     await asyncio.to_thread(storage.upload, key, content,
                             "text/csv" if fmt == "CSV" else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    record = File(id=file_id, client_id=client_id, filename=PurePath(filename).name[:255], file_hash=digest,
+    record = File(file_id=file_id, client_id=client_id, filename=PurePath(filename).name[:255], file_hash=digest,
                   file_format=fmt, storage_key=key, file_type=file_type, file_size=size,
                   uploaded_by=uploaded_by, file_status="UPLOADED")
     try:

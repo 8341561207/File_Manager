@@ -19,9 +19,13 @@ are not included here. `LOCAL_STORAGE_PATH` defaults to `./.storage` and
 
 ## Database
 
-The initial Alembic revision creates `clients`, `files`, `standard_file_versions`,
+Alembic revisions create `clients`, `files`, `standard_file_versions`,
 `client_current_standard`, `current_standard_files`, and `client_records`.
-`current_standard_files` is a physical PostgreSQL table. `activate_approved_standard`
+The primary-key columns are `clients.client_id`, `files.file_id`,
+`standard_file_versions.standard_version_id`, and `client_records.record_id`,
+matching the shared contracts and cross-member foreign keys. The follow-up
+migration renames the initial columns without dropping data. `current_standard_files`
+is a physical PostgreSQL table. `activate_approved_standard`
 and `rollback_standard` lock the client row and update both current-standard
 tables in one transaction. Versions are immutable and unique by client/version.
 Extracted records use one JSONB table with a GIN index. `persist_records` only

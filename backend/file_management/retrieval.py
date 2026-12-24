@@ -27,10 +27,10 @@ async def _retrieve(db: AsyncSession, file: File, storage: ObjectStorage | None)
         stream = await asyncio.to_thread(provider.download, file.storage_key)
     except Exception as exc:
         raise FileUnavailableError("Original file content is unavailable.") from exc
-    return RetrievedFile(file.id, file.client_id, file.filename, file.file_format, file.file_hash, file.file_type, stream)
+    return RetrievedFile(file.file_id, file.client_id, file.filename, file.file_format, file.file_hash, file.file_type, stream)
 
 async def get_file(db: AsyncSession, file_id, client_id, *, storage: ObjectStorage | None = None) -> RetrievedFile:
-    file = await db.scalar(select(File).where(File.id == file_id, File.client_id == client_id))
+    file = await db.scalar(select(File).where(File.file_id == file_id, File.client_id == client_id))
     if file is None:
         raise FileNotFoundError("File was not found for this client.")
     if file.file_status == "FAILED":
@@ -39,7 +39,7 @@ async def get_file(db: AsyncSession, file_id, client_id, *, storage: ObjectStora
 
 async def get_standard_file(db: AsyncSession, standard_version_id, client_id, *, storage: ObjectStorage | None = None) -> RetrievedFile:
     version = await db.scalar(select(StandardFileVersion).where(
-        StandardFileVersion.id == standard_version_id,
+        StandardFileVersion.standard_version_id == standard_version_id,
         StandardFileVersion.client_id == client_id,
     ))
     if version is None:
@@ -51,9 +51,9 @@ async def get_standard_file(db: AsyncSession, standard_version_id, client_id, *,
 
 async def get_validation_context(db: AsyncSession, *, file_id, client_id, standard_version_id) -> FileContext:
     """Build a handoff only when the caller supplies the exact standard version."""
-    file = await db.scalar(select(File).where(File.id == file_id, File.client_id == client_id))
+    file = await db.scalar(select(File).where(File.file_id == file_id, File.client_id == client_id))
     version = await db.scalar(select(StandardFileVersion).where(
-        StandardFileVersion.id == standard_version_id,
+        StandardFileVersion.standard_version_id == standard_version_id,
         StandardFileVersion.client_id == client_id,
     ))
     if file is None:
@@ -61,9 +61,9 @@ async def get_validation_context(db: AsyncSession, *, file_id, client_id, standa
     if version is None:
         raise StandardVersionNotFoundError("The requested standard version was not found for this client.")
     return FileContext(
-        client_id=file.client_id, file_id=file.id, filename=file.filename,
+        client_id=file.client_id, file_id=file.file_id, filename=file.filename,
         file_format=file.file_format, file_hash=file.file_hash, file_type=file.file_type,
-        standard_version_id=version.id, storage_key=file.storage_key,
+        standard_version_id=version.standard_version_id, storage_key=file.storage_key,
         uploaded_by=file.uploaded_by, uploaded_at=file.created_at,
     )
 
