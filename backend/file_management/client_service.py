@@ -1,4 +1,38 @@
-"""Member 1 module placeholder: client_service.
+"""Client registration and configurable filename-prefix identification."""
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from backend.database.models.clients import Client
+from backend.core.exceptions import DuplicateClientError, ClientNotFoundError, InvalidClientPrefixError
 
-TODO: implement the Member 1 file-management responsibility here.
-See docs/member_1_handoff.md and coordinate shared interfaces before coding.
+
+def register_client(db: Session, client_name: str, client_prefix: str) -> Client:
+    prefix = client_prefix.strip()
+    if not prefix or len(prefix) > 30:
+        raise InvalidClientPrefixError("Client prefix must contain 1 to 30 characters.")
+    if db.scalar(select(Client).where(Client.client_prefix == prefix)):
+        raise DuplicateClientError("A client with this prefix already exists.")
+    client = Client(client_name=client_name.strip(), client_prefix=prefix)
+    db.add(client)
+    db.flush()
+    return client
+
+
+def get_client(db: Session, client_id) -> Client:
+    client = db.get(Client, client_id)
+    if client is None or not client.is_active:
+        raise ClientNotFoundError("Client was not found or is inactive.")
+    return client
+
+
+class FilenamePrefixIdentifier:
+    """Resolve an exact prefix. Default rule is text before the first underscore."""
+    def __init__(self, separator: str | None = None):
+        self.separator = separator
+
+    def identify(self, db: Session, filename: str) -> Client:
+        name = filename.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].rsplit(".", 1)[0]
+        prefix = name.split(self.separator, 1)[0] if self.separator else name.split("_", 1)[0]
+        client = db.scalar(select(Client).where(Client.client_prefix == prefix, Client.is_active.is_(True)))
+        if client is None:
+            raise InvalidClientPrefixError("Filename does not match an active client prefix.")
+        return client

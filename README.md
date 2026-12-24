@@ -3,7 +3,7 @@
 Shared starter repository for the three-member team.
 
 ## Stack
-- Python 3.11+
+- Python 3.13
 - FastAPI
 - PostgreSQL, SQLAlchemy 2.x and Alembic
 - Pydantic v2
@@ -22,8 +22,8 @@ Shared areas (`backend/contracts/`, `backend/core/`, `backend/database/`, `backe
 Install uv first, then from the repository root:
 
 ```bash
-uv python install 3.12
-uv venv
+uv python install 3.13
+uv venv --python 3.13
 uv sync --group dev
 ```
 
@@ -64,4 +64,4 @@ npm run dev
 Copy `.env.example` to `.env` and set local PostgreSQL credentials. Never commit `.env`, cloud credentials, JWT secrets or uploaded file contents.
 
 ## Important
-The Python modules and tests are starter placeholders, not completed business logic. Shared contract fields/enums are initial scaffolding and must be reviewed by all three members before implementation or migrations.
+Member 1's storage, upload, extraction helpers, model schema, and standard-version services are documented in [docs/member_1_handoff.md](docs/member_1_handoff.md). HTTP authorization-dependent routes remain behind the Member 3 security integration boundary.

@@ -3,6 +3,12 @@
 class ApplicationError(Exception):
     """Base exception for expected application-level errors."""
 
+class ClientNotFoundError(ApplicationError):
+    """The requested client does not exist or is inactive."""
+
+class DuplicateClientError(ApplicationError):
+    """A client identifier is already registered."""
+
 class DuplicateFileError(ApplicationError):
     """Raised when a duplicate file is detected."""
 
@@ -14,3 +20,21 @@ class UnsupportedFileError(ApplicationError):
 
 class StorageError(ApplicationError):
     """Raised when object storage operations fail."""
+
+class FileNotFoundError(ApplicationError):
+    """The requested file does not exist."""
+
+class FileUnavailableError(ApplicationError):
+    """File metadata exists but its object is unavailable."""
+
+class InvalidFileContentError(ApplicationError):
+    """File bytes do not match the claimed supported format."""
+
+class FileSizeExceededError(ApplicationError):
+    """Upload is larger than the configured limit."""
+
+class StandardVersionNotFoundError(ApplicationError):
+    """The exact standard version does not exist for the client."""
+
+class StandardNotApprovedError(ApplicationError):
+    """Only approved standards may become current."""
