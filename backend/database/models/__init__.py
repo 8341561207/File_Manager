@@ -7,6 +7,13 @@ from backend.database.models.current_standard_files import CurrentStandardFile
 from backend.database.models.client_records import ClientRecord
 from backend.database.models.validation_runs import ValidationRun
 from backend.database.models.validation_issues import ValidationIssue as ValidationIssueModel
+from backend.database.models.users import User
+from backend.database.models.roles import Role
+from backend.database.models.user_roles import UserRole
+from backend.database.models.logical_files import LogicalFile, LogicalFileVersion
+from backend.database.models.reviews import Review
+from backend.database.models.review_decisions import ReviewDecision
+from backend.database.models.audit_logs import AuditLog
 
 __all__ = [
     "Client",
@@ -17,4 +24,12 @@ __all__ = [
     "ClientRecord",
     "ValidationRun",
     "ValidationIssueModel",
+    "User",
+    "Role",
+    "UserRole",
+    "LogicalFile",
+    "LogicalFileVersion",
+    "Review",
+    "ReviewDecision",
+    "AuditLog",
 ]

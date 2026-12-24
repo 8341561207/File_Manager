@@ -1,6 +1,7 @@
 """Shared application settings."""
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import field_validator, model_validator
+import secrets
 
 class Settings(BaseSettings):
     app_name: str = "Client File Validation API"
@@ -13,7 +14,7 @@ class Settings(BaseSettings):
     b2_application_key: str | None = None
     b2_bucket_name: str | None = None
     b2_endpoint_url: str | None = None
-    jwt_secret_key: str
+    jwt_secret_key: str | None = None
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
 
@@ -21,7 +22,9 @@ class Settings(BaseSettings):
 
     @field_validator("jwt_secret_key")
     @classmethod
-    def validate_jwt_secret_key(cls, value: str) -> str:
+    def validate_jwt_secret_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         normalized = value.strip()
         placeholders = {
             "change_me",
@@ -40,6 +43,10 @@ class Settings(BaseSettings):
     @field_validator("database_url")
     @classmethod
     def validate_database_url(cls, value: str) -> str:
+        if value.startswith("postgresql://"):
+            return "postgresql+psycopg://" + value.removeprefix("postgresql://")
+        if value.startswith("postgres://"):
+            return "postgresql+psycopg://" + value.removeprefix("postgres://")
         if not value.startswith("postgresql+psycopg://"):
             raise ValueError(
                 "DATABASE_URL must use the postgresql+psycopg:// scheme."
@@ -51,6 +58,8 @@ class Settings(BaseSettings):
         backend = self.storage_backend.strip().lower()
         if backend not in {"local", "b2"}:
             raise ValueError("STORAGE_BACKEND must be 'local' or 'b2'.")
+        if self.environment.casefold() != "development" and backend != "b2":
+            raise ValueError("STORAGE_BACKEND must be 'b2' outside development.")
         self.storage_backend = backend
         if backend == "b2":
             missing = [name for name, value in {
@@ -61,6 +70,14 @@ class Settings(BaseSettings):
             }.items() if not value]
             if missing:
                 raise ValueError("B2 storage is selected but required settings are missing: " + ", ".join(missing))
+        return self
+
+    @model_validator(mode="after")
+    def configure_development_signing_key(self):
+        if not self.jwt_secret_key:
+            if self.environment.casefold() != "development":
+                raise ValueError("JWT_SECRET_KEY must be configured outside development.")
+            self.jwt_secret_key = secrets.token_urlsafe(48)
         return self
 
 settings = Settings()

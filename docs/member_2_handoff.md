@@ -10,3 +10,9 @@ Use deterministic Python logic for facts. The LLM may only suggest semantic equi
 
 Input: Member 1's shared `FileContext` and authorized file retrieval/current-standard schema service.
 Output: shared `ValidationResult` from `backend/contracts/validation_contracts.py`, preserving client/file/standard-version IDs for Member 3.
+
+The HTTP endpoint accepts only `client_id` and `file_id`; it resolves internal
+storage metadata server-side. `get_file(db, file_id, client_id)` retrieves the
+exact submission, and `get_standard_file(db, standard_version_id, client_id)`
+retrieves the exact standard. Persisting a non-failed validation of a pending
+submission also creates its review queue row in the same database transaction.

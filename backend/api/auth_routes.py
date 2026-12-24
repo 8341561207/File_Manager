@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.access_control.authentication import get_current_user
 from backend.contracts.auth_contracts import (
     LoginRequest,
     LoginResponse,
@@ -16,6 +17,11 @@ from backend.database.models.users import User
 from backend.database.session import get_db
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
+
+
+@router.get("/me", response_model=CurrentUserResponse)
+async def current_user(user: User = Depends(get_current_user)):
+    return CurrentUserResponse(id=user.id, username=user.username, email=user.email)
 
 
 @router.post("/login", response_model=LoginResponse)

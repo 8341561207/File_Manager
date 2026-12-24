@@ -31,6 +31,7 @@ from backend.validation.semantic_matcher import SemanticMatchResult
 
 def _db():
     db = Mock()
+    db.scalar = AsyncMock(return_value=None)
     db.flush = AsyncMock()
     db.commit = AsyncMock()
     db.rollback = AsyncMock()

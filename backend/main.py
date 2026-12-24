@@ -7,6 +7,11 @@ import sys
 from fastapi import FastAPI
 
 from backend.api.auth_routes import router as auth_router
+from backend.api.client_routes import router as client_router
+from backend.api.file_routes import router as file_router
+from backend.api.validation_routes import router as validation_router
+from backend.api.review_routes import router as review_router
+from backend.api.standard_routes import router as standard_router
 
 # Psycopg's async driver requires SelectorEventLoop on Windows.
 if sys.platform == "win32":
@@ -18,6 +23,11 @@ app = FastAPI(
 )
 
 app.include_router(auth_router)
+app.include_router(client_router)
+app.include_router(file_router)
+app.include_router(validation_router)
+app.include_router(review_router)
+app.include_router(standard_router)
 
 
 @app.get("/health", tags=["health"])

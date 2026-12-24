@@ -41,10 +41,23 @@ On macOS/Linux use `.venv/bin/python` instead of `.venv/Scripts/python.exe`.
 ## Run backend
 
 ```bash
+uv run alembic upgrade head
 uv run uvicorn backend.main:app --reload
 ```
 
-Health endpoint: `http://127.0.0.1:8000/health`
+Health endpoint: `http://127.0.0.1:8000/health`. Interactive API docs are at
+`http://127.0.0.1:8000/docs`.
+
+After migrations, create the first Admin interactively:
+
+```powershell
+uv run python -m backend.scripts.bootstrap_user --email admin@example.com --username admin --role ADMIN
+```
+
+The backend exposes authenticated client, file, standard, validation, review,
+and audit APIs. Frontend-to-backend wiring is intentionally left for the next
+work session. Production storage must use private B2; local storage is limited
+to development and tests.
 
 ## Run tests
 
@@ -63,5 +76,7 @@ npm run dev
 ## Environment
 Copy `.env.example` to `.env` and set local PostgreSQL credentials. Never commit `.env`, cloud credentials, JWT secrets or uploaded file contents.
 
-## Important
-Member 1's storage, upload, extraction helpers, model schema, and standard-version services are documented in [docs/member_1_handoff.md](docs/member_1_handoff.md). HTTP authorization-dependent routes remain behind the Member 3 security integration boundary.
+## Backend handoff
+See [docs/backend_completion_review.md](docs/backend_completion_review.md) for
+the complete changes, API paths, migration, test results, and remaining review
+checks. Member-specific implementation notes are in the three handoff docs.

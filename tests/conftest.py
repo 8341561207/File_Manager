@@ -5,6 +5,7 @@ import sys
 from collections.abc import AsyncIterator
 
 import pytest
+from sqlalchemy import text
 from pydantic import ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.exc import ArgumentError
@@ -28,6 +29,10 @@ class IntegrationTestSettings(BaseSettings):
     @field_validator("test_database_url")
     @classmethod
     def validate_test_database_url(cls, value: str) -> str:
+        if value.startswith("postgresql://"):
+            return "postgresql+psycopg://" + value.removeprefix("postgresql://")
+        if value.startswith("postgres://"):
+            return "postgresql+psycopg://" + value.removeprefix("postgres://")
         if not value.startswith("postgresql+psycopg://"):
             raise ValueError(
                 "TEST_DATABASE_URL must use the postgresql+psycopg:// scheme."
@@ -68,12 +73,9 @@ async def test_engine() -> AsyncIterator[AsyncEngine]:
             if entry.get("loc")
         }
         if {"database_url", "test_database_url"} <= invalid_fields:
-            pytest.fail(
-                "DATABASE_URL and TEST_DATABASE_URL are both required to verify "
-                "test database isolation. The test engine uses only "
-                "TEST_DATABASE_URL.",
-                pytrace=False,
-            )
+            pytest.skip("Set TEST_DATABASE_URL to a separate database migrated through 20261224_0004.")
+        if "test_database_url" in invalid_fields:
+            pytest.skip("Set TEST_DATABASE_URL to a separate database migrated through 20261224_0004.")
         if "database_url" in invalid_fields:
             pytest.fail(
                 "DATABASE_URL is required to verify that TEST_DATABASE_URL "
@@ -100,6 +102,13 @@ async def test_engine() -> AsyncIterator[AsyncEngine]:
 
     engine = create_async_engine(test_database_url, pool_pre_ping=True)
     try:
+        try:
+            async with engine.connect() as connection:
+                revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
+        except Exception:
+            pytest.fail("The isolated TEST_DATABASE_URL database must be migrated through revision 20261224_0004.", pytrace=False)
+        if revision != "20261224_0004":
+            pytest.fail("The isolated TEST_DATABASE_URL database must be migrated through revision 20261224_0004.", pytrace=False)
         yield engine
     finally:
         await engine.dispose()

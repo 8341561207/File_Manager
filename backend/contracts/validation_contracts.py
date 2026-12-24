@@ -54,3 +54,10 @@ class ValidationResult(SharedContract):
     issues: list[ValidationIssue] = Field(default_factory=list)
 
     created_at: datetime
+
+
+class ValidationRunRequest(SharedContract):
+    """Public request; internal storage metadata is always resolved server-side."""
+
+    client_id: EntityId
+    file_id: EntityId

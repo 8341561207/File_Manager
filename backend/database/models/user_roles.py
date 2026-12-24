@@ -29,11 +29,13 @@ class UserRole(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
         nullable=False
     )
 
     role_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("roles.id", ondelete="CASCADE"),
+        index=True,
         nullable=False
     )

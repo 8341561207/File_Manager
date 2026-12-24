@@ -7,6 +7,7 @@ from backend.database.models.files import File
 from backend.database.models.standard_file_versions import StandardFileVersion
 from backend.database.models.client_current_standard import ClientCurrentStandard
 from backend.database.models.current_standard_files import CurrentStandardFile
+from backend.database.models.logical_files import LogicalFile, LogicalFileVersion
 
 async def activate_approved_standard(db: AsyncSession, *, file_id, client_id, approved_by=None) -> StandardFileVersion:
     """Call only after Member 3 has authorized and recorded approval."""
@@ -43,6 +44,23 @@ async def activate_approved_standard(db: AsyncSession, *, file_id, client_id, ap
         else:
             mirror.standard_version_id = version.standard_version_id
             mirror.file_id = file_id
+        logical_version = await db.scalar(select(LogicalFileVersion).join(
+            LogicalFile, LogicalFile.logical_file_id == LogicalFileVersion.logical_file_id
+        ).where(LogicalFileVersion.file_id == file_id, LogicalFile.client_id == client_id).with_for_update())
+        if logical_version is not None:
+            logical = await db.scalar(select(LogicalFile).where(
+                LogicalFile.logical_file_id == logical_version.logical_file_id
+            ).with_for_update())
+            if logical is not None and logical.current_file_id != file_id:
+                if logical.current_file_id is not None:
+                    previous = await db.scalar(select(LogicalFileVersion).where(
+                        LogicalFileVersion.logical_file_id == logical.logical_file_id,
+                        LogicalFileVersion.file_id == logical.current_file_id,
+                    ).with_for_update())
+                    if previous is not None:
+                        previous.status = "SUPERSEDED"
+                logical.current_file_id = file_id
+                logical_version.status = "ACTIVE"
         await db.commit()
         await db.refresh(version)
         return version
@@ -75,6 +93,23 @@ async def rollback_standard(db: AsyncSession, *, client_id, standard_version_id)
         else:
             mirror.standard_version_id = version.standard_version_id
             mirror.file_id = version.file_id
+        logical_version = await db.scalar(select(LogicalFileVersion).join(
+            LogicalFile, LogicalFile.logical_file_id == LogicalFileVersion.logical_file_id
+        ).where(LogicalFileVersion.file_id == version.file_id, LogicalFile.client_id == client_id).with_for_update())
+        if logical_version is not None:
+            logical = await db.scalar(select(LogicalFile).where(
+                LogicalFile.logical_file_id == logical_version.logical_file_id
+            ).with_for_update())
+            if logical is not None:
+                if logical.current_file_id is not None and logical.current_file_id != version.file_id:
+                    previous = await db.scalar(select(LogicalFileVersion).where(
+                        LogicalFileVersion.logical_file_id == logical.logical_file_id,
+                        LogicalFileVersion.file_id == logical.current_file_id,
+                    ).with_for_update())
+                    if previous is not None:
+                        previous.status = "SUPERSEDED"
+                logical.current_file_id = version.file_id
+                logical_version.status = "ACTIVE"
         await db.commit()
         return version
     except Exception:

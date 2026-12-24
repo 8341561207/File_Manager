@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.core.exceptions import FileNotFoundError, FileUnavailableError, StandardVersionNotFoundError
 from backend.database.models.files import File
+from backend.database.models.logical_files import LogicalFile, LogicalFileVersion
 from backend.database.models.client_current_standard import ClientCurrentStandard
 from backend.database.models.standard_file_versions import StandardFileVersion
 from backend.contracts.file_contracts import FileContext
@@ -78,9 +79,15 @@ async def get_current_standard_version(db: AsyncSession, client_id) -> StandardF
     return version
 
 async def list_files(db: AsyncSession, client_id, *, offset: int = 0, limit: int = 50) -> list[File]:
-    """List a client's metadata with bounded pagination."""
+    """List only the explicitly selected active version of each logical file."""
     if offset < 0 or limit < 1 or limit > 100:
         raise ValueError("offset must be non-negative and limit must be between 1 and 100.")
-    result = await db.scalars(select(File).where(File.client_id == client_id)
-                              .order_by(File.created_at.desc()).offset(offset).limit(limit))
+    result = await db.scalars(select(File).join(
+        LogicalFile, LogicalFile.current_file_id == File.file_id
+    ).join(
+        LogicalFileVersion, LogicalFileVersion.file_id == File.file_id
+    ).where(
+        File.client_id == client_id,
+        LogicalFileVersion.status == "ACTIVE",
+    ).order_by(File.created_at.desc()).offset(offset).limit(limit))
     return list(result)

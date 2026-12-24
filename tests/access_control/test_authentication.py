@@ -169,16 +169,26 @@ async def test_permission_checker_rejects_user_without_permission():
     db.scalars.assert_awaited_once()
 
 
-def test_jwt_secret_is_required(monkeypatch):
+def test_development_generates_ephemeral_jwt_secret(monkeypatch):
     monkeypatch.delenv("JWT_SECRET_KEY", raising=False)
+    settings = Settings(_env_file=None, database_url=DATABASE_URL, environment="development")
+    assert settings.jwt_secret_key
 
+def test_jwt_secret_is_required_outside_development(monkeypatch):
+    monkeypatch.delenv("JWT_SECRET_KEY", raising=False)
     with pytest.raises(ValidationError) as error:
-        Settings(_env_file=None, database_url=DATABASE_URL)
+        Settings(_env_file=None, database_url=DATABASE_URL, environment="production",
+                 storage_backend="b2", b2_key_id="id", b2_application_key="key",
+                 b2_bucket_name="bucket", b2_endpoint_url="https://example.test")
 
     assert any(
-        item["loc"] == ("jwt_secret_key",)
+        "JWT_SECRET_KEY" in item["msg"]
         for item in error.value.errors()
     )
+
+def test_neon_postgresql_url_is_normalized_for_psycopg():
+    settings = Settings(_env_file=None, database_url="postgresql://user:pass@example.test/db", jwt_secret_key="test-signing-key")
+    assert settings.database_url == "postgresql+psycopg://user:pass@example.test/db"
 
 
 @pytest.mark.parametrize(

@@ -38,3 +38,18 @@ class StandardVersionNotFoundError(ApplicationError):
 
 class StandardNotApprovedError(ApplicationError):
     """Only approved standards may become current."""
+
+class FileVersionNotFoundError(ApplicationError):
+    """The requested logical-file version does not exist for the client."""
+
+class FileVersionNotEligibleError(ApplicationError):
+    """The candidate version is not pending or has no recorded approval."""
+
+class StaleFileVersionError(ApplicationError):
+    """The current version changed after the candidate was reviewed."""
+
+class ReviewNotFoundError(ApplicationError):
+    """The requested review does not exist."""
+
+class ReviewConflictError(ApplicationError):
+    """A review already has a conflicting decision or state."""

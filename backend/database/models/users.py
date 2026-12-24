@@ -4,7 +4,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, String, Uuid, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.database.base import Base
@@ -36,10 +36,9 @@ class User(Base):
         nullable=False
     )
 
-    # Temporary integration field.
-    # Client foreign key will be added after Member 1 confirms the model.
     client_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),
+        ForeignKey("clients.client_id", ondelete="RESTRICT"),
         nullable=True
     )
 

@@ -36,6 +36,22 @@ class ReviewDecisionType(StrEnum):
     REJECTED = "REJECTED"
 
 
+class ReviewStatus(StrEnum):
+    PENDING_REVIEW = "PENDING_REVIEW"
+    APPROVED_PENDING_ACTIVATION = "APPROVED_PENDING_ACTIVATION"
+    ACTIVATED = "ACTIVATED"
+    REJECTED = "REJECTED"
+    ACTIVATION_FAILED = "ACTIVATION_FAILED"
+    STALE_CONFLICT = "STALE_CONFLICT"
+
+
+class FileVersionStatus(StrEnum):
+    PENDING = "PENDING"
+    ACTIVE = "ACTIVE"
+    SUPERSEDED = "SUPERSEDED"
+    REJECTED = "REJECTED"
+
+
 class ConfidenceLevel(StrEnum):
     HIGH = "High"
     MEDIUM = "Medium"

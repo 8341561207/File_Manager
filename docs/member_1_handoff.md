@@ -1,95 +1,68 @@
-# Member 1 file management and storage
+# Member 1 file management and versioning
 
-## Architecture
+## Storage and upload
 
-`backend/file_management/storage.py` defines `ObjectStorage`, `B2Storage`,
-`LocalStorage`, and `get_storage()`. Upload orchestration and format checks live
-in `upload.py`; DB models use the shared `Base` and asynchronous session; standard activation
-and rollback are in `standard_versions.py`; `retrieval.py` is the backend handoff
-for Member 2. No validation engine, review workflow, authentication, or RBAC is
-implemented here.
+Production storage is private Backblaze B2 through `B2Storage`. Local storage is
+available only for development and tests. Configure `STORAGE_BACKEND=b2` and
+the four B2 settings outside development. Uploads validate CSV/XLSX content,
+enforce the configured size limit, hash the original bytes with SHA-256, and
+preserve the original filename exactly. Names over 255 characters are rejected.
 
-## Configuration
+Duplicate identity is `(client_id, file_hash)`: filenames and file type do not
+change the result, and another client has an independent namespace. PostgreSQL
+transaction advisory locks serialize identical concurrent uploads. The lookup
+happens before B2 storage; a duplicate returns the existing file and does not
+create another object or metadata row. The API returns HTTP 200 and
+`is_duplicate=true` for this outcome.
 
-Set `STORAGE_BACKEND=local` for development or `STORAGE_BACKEND=b2` for the
-private Backblaze bucket. B2 requires `B2_KEY_ID`, `B2_APPLICATION_KEY`,
-`B2_BUCKET_NAME`, and `B2_ENDPOINT_URL`. Credentials are read from `.env` and
-are not included here. `LOCAL_STORAGE_PATH` defaults to `./.storage` and
-`MAX_UPLOAD_SIZE_MB` defaults to 25. `.env` is ignored by Git.
+## Logical versions
 
-## Database
+`logical_files` identifies a document by exact `(client_id, file_type,
+filename)`. `logical_file_versions` stores each uploaded file, monotonically
+increasing version number, and lifecycle state. Uploads create `PENDING`
+versions; they never replace the current file. `LogicalFile.current_file_id`
+selects the active version. Replaced versions become `SUPERSEDED`; rejected
+candidates become `REJECTED`.
 
-Alembic revisions create `clients`, `files`, `standard_file_versions`,
-`client_current_standard`, `current_standard_files`, and `client_records`.
-The primary-key columns are `clients.client_id`, `files.file_id`,
-`standard_file_versions.standard_version_id`, and `client_records.record_id`,
-matching the shared contracts and cross-member foreign keys. The follow-up
-migration renames the initial columns without dropping data. `current_standard_files`
-is a physical PostgreSQL table. `activate_approved_standard`
-and `rollback_standard` lock the client row and update both current-standard
-tables in one transaction. Versions are immutable and unique by client/version.
-Extracted records use one JSONB table with a GIN index. `persist_records` only
-inserts supplied rows and does not choose the business persistence policy.
+`list_files` returns only versions that are both marked `ACTIVE` and selected by
+the current pointer. An exact historical file can still be retrieved by its
+authorized `file_id` through `get_file` or `/files/{file_id}/download`.
 
-## Upload and retrieval
+## Activation
 
-`await upload_file(db, client_id=..., filename=..., content=..., file_type=...)`
-hashes the binary, checks the 25 MB default limit and CSV/XLSX content, generates
-an opaque UUID-based key, stores the object, and commits metadata. If the DB
-commit fails, it attempts object cleanup and logs a cleanup failure by file ID.
-The app does not claim atomicity across PostgreSQL and B2. SHA-256 lookup scope
-is passed as `duplicate_scope` (`global`, `client`, or `client_and_type`); the
-default is `client_and_type`, and duplicate rejection is opt-in.
+`activate_approved_file_version` requires an immutable approved decision,
+candidate file ID, expected current file ID, and client ID. It locks the logical
+file, verifies the review snapshot, updates the pointer and lifecycle states,
+and flushes without committing. Member 3 owns the surrounding transaction and
+sets the review to `ACTIVATED` only after this succeeds. A stale snapshot raises
+`StaleFileVersionError`; a completed retry is idempotent.
 
-Member 2 can call:
+Standard-file activation remains in `standard_versions.py` and synchronizes
+`client_current_standard`, `current_standard_files`, and the logical-file
+pointer. Historical standard versions remain retrievable by exact version ID.
+
+## Member 2 retrieval
 
 ```python
-from backend.file_management.retrieval import get_file, get_standard_file
-
 submission = await get_file(db, file_id, client_id)
 standard = await get_standard_file(db, standard_version_id, client_id)
 try:
-    member_2_extract(submission.content, standard.content)
+    consume(submission.content, standard.content)
 finally:
     submission.content.close()
     standard.content.close()
 ```
 
-`await get_validation_context(db, file_id=..., client_id=...,
-standard_version_id=...)` requires the exact standard version supplied by the
-caller. The context includes an internal storage key for backend handoff; it is
-not a public API response.
+`get_validation_context` is an internal handoff and includes the exact standard
+version and private storage key. It must not be returned to an untrusted caller.
 
-## Member 3 integration boundary
+## API and transaction notes
 
-Member 3 may `await activate_approved_standard` only after approval is recorded,
-and may `await rollback_standard` only after authorization. Authentication and
-authorization are not included in this module. The current scaffold exposes no
-agreed current-user dependency, so privileged routes are intentionally not
-registered yet. File deletion is also deferred until the team decides historical
-reference and archival behavior.
-
-## Business decisions still needed
-
-1. Whether standard-file extracted rows enter `client_records`.
-2. Whether submission rows append, replace, or wait for approval.
-3. Business-record uniqueness key.
-4. Duplicate scope and whether matches are rejected. The service makes scope
-   selectable and reports a match; rejection is opt-in.
-5. Filename-prefix delimiter and case rules. Current resolver is exact and
-   case-sensitive, defaulting to the text before the first underscore; callers
-   can configure a different separator.
-6. Deletion/archive policy for files referenced by standards or validations.
-7. Exact stage at which submission records are persisted.
-
-## Commands
-
-```cmd
-uv run alembic current
-uv run alembic upgrade head
-uv run pytest
-```
-
-The B2 adapter is unit-tested with a mocked client. PostgreSQL migration and
-metadata alignment were verified against the configured database. Normal tests
-do not require B2 credentials.
+- `/files` supports upload, current-version metadata listing, exact metadata,
+  version history, and exact-file download.
+- `/standards/current` returns the exact current standard. Standard activation
+  is Admin-only; standard downloads use the exact `standard_version_id`.
+- Upload owns its database transaction. PostgreSQL and B2 cannot share an
+  atomic transaction; if metadata persistence fails, the service attempts to
+  delete the new object and logs cleanup failure by file ID.
+- File deletion is not exposed; historical references are preserved.

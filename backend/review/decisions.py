@@ -1,3 +1,5 @@
-"""Member 3 review workflow placeholder: decisions.
+"""Review decision service exports."""
 
-TODO: implement reviewer queue and approve/reject workflow using shared contracts.
+from backend.review.review_service import decide_review, activate_review
+
+__all__ = ["decide_review", "activate_review"]
