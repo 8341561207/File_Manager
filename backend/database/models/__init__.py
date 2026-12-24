@@ -5,5 +5,16 @@ from backend.database.models.standard_file_versions import StandardFileVersion
 from backend.database.models.client_current_standard import ClientCurrentStandard
 from backend.database.models.current_standard_files import CurrentStandardFile
 from backend.database.models.client_records import ClientRecord
+from backend.database.models.validation_runs import ValidationRun
+from backend.database.models.validation_issues import ValidationIssue as ValidationIssueModel
 
-__all__ = ["Client", "File", "StandardFileVersion", "ClientCurrentStandard", "CurrentStandardFile", "ClientRecord"]
+__all__ = [
+    "Client",
+    "File",
+    "StandardFileVersion",
+    "ClientCurrentStandard",
+    "CurrentStandardFile",
+    "ClientRecord",
+    "ValidationRun",
+    "ValidationIssueModel",
+]

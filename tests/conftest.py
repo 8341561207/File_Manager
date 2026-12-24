@@ -1,4 +1,5 @@
 """Platform event-loop configuration for async database tests."""
+
 import asyncio
 import sys
 from collections.abc import AsyncIterator
@@ -6,8 +7,9 @@ from collections.abc import AsyncIterator
 import pytest
 from pydantic import ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy.exc import ArgumentError
+from sqlalchemy import text
 from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import ArgumentError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 if sys.platform == "win32":
@@ -107,6 +109,16 @@ async def test_engine() -> AsyncIterator[AsyncEngine]:
 @pytest.fixture
 async def db(test_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
     async with test_engine.connect() as connection:
+        revision = await connection.scalar(
+            text("SELECT version_num FROM alembic_version")
+        )
+        await connection.rollback()
+        if revision not in {"20261224_0002", "20261224_0003"}:
+            pytest.fail(
+                "The isolated TEST_DATABASE_URL database must be migrated "
+                "through revision 20261224_0002."
+            )
+
         transaction = await connection.begin()
         session = AsyncSession(
             bind=connection,

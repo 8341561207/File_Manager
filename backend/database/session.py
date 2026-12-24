@@ -1,7 +1,16 @@
+
 """Asynchronous SQLAlchemy engine and session factory."""
+
 from collections.abc import AsyncGenerator
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from sqlalchemy.ext.asyncio import (
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+
 from backend.core.config import settings
+
 
 engine = create_async_engine(
     settings.database_url,
@@ -11,6 +20,7 @@ engine = create_async_engine(
     pool_timeout=30,
     pool_recycle=1800,
 )
+
 AsyncSessionLocal = async_sessionmaker(
     bind=engine,
     class_=AsyncSession,
@@ -19,7 +29,9 @@ AsyncSessionLocal = async_sessionmaker(
     autocommit=False,
 )
 
+
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     """Provide an asynchronous database session."""
+
     async with AsyncSessionLocal() as db:
         yield db
