@@ -1,1 +1,2 @@
-Alembic migration files will be generated here after the shared database metadata is agreed.
+Alembic environment and version scripts are maintained here. Run migrations from the
+repository root with `uv run alembic upgrade head` after checking `uv run alembic current`.
