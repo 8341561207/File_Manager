@@ -1,8 +1,8 @@
-"""PROPOSAL ONLY: do not place in Alembic versions or execute yet.
+"""Reference copy of the applied validation persistence migration 0003.
 
-Move to backend/database/migrations/versions only after migration 0002 is
-approved and present in the repository. This creates validation persistence
-tables only; it does not change Member 1's tables or uploaded_by.
+The canonical Alembic migration is
+backend/database/migrations/versions/20261224_0003_validation_tables.py.
+Do not execute this reference copy directly.
 """
 
 from alembic import op

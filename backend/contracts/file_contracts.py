@@ -28,7 +28,7 @@ class FileContext(SharedContract):
     # Internal backend field. Never expose to unauthorized clients.
     storage_key: str
 
-    uploaded_by: EntityId | None
+    uploaded_by: EntityId
     uploaded_at: datetime
 
 

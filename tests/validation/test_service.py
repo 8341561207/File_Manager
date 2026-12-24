@@ -47,7 +47,7 @@ def _context(client_id, file_id, standard_version_id):
         file_type=FileType.SUBMISSION,
         standard_version_id=standard_version_id,
         storage_key="internal/key.csv",
-        uploaded_by=None,
+        uploaded_by=uuid4(),
         uploaded_at=datetime.now(timezone.utc),
     )
 

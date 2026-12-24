@@ -1,8 +1,6 @@
-"""PROPOSAL ONLY: do not place in Alembic versions or execute yet.
+"""Create validation persistence tables in Alembic revision 20261224_0003.
 
-Move to backend/database/migrations/versions only after migration 0002 is
-approved and present in the repository. This creates validation persistence
-tables only; it does not change Member 1's tables or uploaded_by.
+This migration depends on revision 20261224_0002 and is managed by Alembic.
 """
 
 from alembic import op
