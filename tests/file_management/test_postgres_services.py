@@ -3,11 +3,6 @@ import os
 import uuid
 from io import BytesIO
 import pytest
-from sqlalchemy import text
-from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.ext.asyncio import create_async_engine
-from backend.core.config import settings
 from backend.database.models.clients import Client
 from backend.database.models.files import File
 from backend.database.models.client_current_standard import ClientCurrentStandard
@@ -18,36 +13,6 @@ from backend.file_management.storage import LocalStorage
 from backend.file_management.client_service import register_client
 from backend.file_management.upload import upload_file
 from backend.file_management.retrieval import get_file
-
-@pytest.fixture
-async def db():
-    test_url = os.environ.get("TEST_DATABASE_URL")
-    if not test_url:
-        pytest.skip("Set TEST_DATABASE_URL to a separate PostgreSQL test database.")
-    test_target = make_url(test_url)
-    app_target = make_url(settings.database_url)
-    if test_target.host == app_target.host and test_target.database == app_target.database:
-        pytest.fail("TEST_DATABASE_URL resolves to the application database; refusing to write test rows.")
-
-    engine = create_async_engine(test_url, pool_pre_ping=True)
-    connection = await engine.connect()
-    try:
-        revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        await connection.rollback()
-        if revision not in {"20261224_0002", "20261224_0003"}:
-            pytest.fail("The isolated TEST_DATABASE_URL database must be migrated through revision 20261224_0002.")
-        transaction = await connection.begin()
-        session = AsyncSession(bind=connection, expire_on_commit=False,
-                               join_transaction_mode="create_savepoint")
-        try:
-            yield session
-        finally:
-            await session.close()
-            if transaction.is_active:
-                await transaction.rollback()
-    finally:
-        await connection.close()
-        await engine.dispose()
 
 @pytest.mark.asyncio
 async def test_standard_activation_physical_table_rollback_and_exact_retrieval(db, tmp_path):
