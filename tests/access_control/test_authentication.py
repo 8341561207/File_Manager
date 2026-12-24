@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -12,10 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.access_control import authentication, permissions
 from backend.api import auth_routes
 from backend.contracts.auth_contracts import LoginRequest
+from backend.core import security
 from backend.core.config import Settings
 from backend.database.models.users import User
 
 
+TEST_JWT_SECRET_KEY = "test-only-signing-key-for-auth-tests"
 DATABASE_URL = "postgresql+psycopg://user:password@localhost/test_db"
 
 
@@ -83,6 +86,60 @@ async def test_current_user_rejects_invalid_token(monkeypatch):
         raise jwt.InvalidTokenError("invalid")
 
     monkeypatch.setattr(authentication, "decode_access_token", reject_token)
+
+    with pytest.raises(HTTPException) as error:
+        await authentication.get_current_user(credentials, db)
+
+    assert error.value.status_code == 401
+    db.get.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_current_user_rejects_malformed_jwt_without_database_lookup(
+    monkeypatch,
+):
+    secret = TEST_JWT_SECRET_KEY
+    monkeypatch.setattr(
+        security,
+        "settings",
+        SimpleNamespace(jwt_secret_key=secret, jwt_algorithm="HS256"),
+    )
+    db = AsyncMock(spec=AsyncSession)
+    credentials = HTTPAuthorizationCredentials(
+        scheme="Bearer",
+        credentials="not-a-valid-jwt",
+    )
+
+    with pytest.raises(HTTPException) as error:
+        await authentication.get_current_user(credentials, db)
+
+    assert error.value.status_code == 401
+    db.get.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_current_user_rejects_expired_jwt_without_database_lookup(
+    monkeypatch,
+):
+    secret = TEST_JWT_SECRET_KEY
+    monkeypatch.setattr(
+        security,
+        "settings",
+        SimpleNamespace(jwt_secret_key=secret, jwt_algorithm="HS256"),
+    )
+    expired_token = jwt.encode(
+        {
+            "sub": str(uuid.uuid4()),
+            "exp": datetime.now(timezone.utc) - timedelta(seconds=1),
+        },
+        secret,
+        algorithm="HS256",
+    )
+    db = AsyncMock(spec=AsyncSession)
+    credentials = HTTPAuthorizationCredentials(
+        scheme="Bearer",
+        credentials=expired_token,
+    )
 
     with pytest.raises(HTTPException) as error:
         await authentication.get_current_user(credentials, db)
@@ -161,6 +218,66 @@ async def test_permission_checker_rejects_user_without_permission():
     db.scalars.return_value = role_results
 
     checker = permissions.require_permission("files:approve")
+
+    with pytest.raises(HTTPException) as error:
+        await checker(current_user=current_user, db=db)
+
+    assert error.value.status_code == 403
+    db.scalars.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_permission_checker_rejects_user_without_roles():
+    current_user = SimpleNamespace(id=uuid.uuid4())
+    db = AsyncMock(spec=AsyncSession)
+    role_results = MagicMock()
+    role_results.all.return_value = []
+    db.scalars.return_value = role_results
+
+    checker = permissions.require_permission("files:read_pending")
+
+    with pytest.raises(HTTPException) as error:
+        await checker(current_user=current_user, db=db)
+
+    assert error.value.status_code == 403
+    db.scalars.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("role_name", ["AUDITOR", "ADMINISTRATOR", ""])
+async def test_permission_checker_rejects_unknown_role_names(role_name):
+    current_user = SimpleNamespace(id=uuid.uuid4())
+    db = AsyncMock(spec=AsyncSession)
+    role_results = MagicMock()
+    role_results.all.return_value = [role_name]
+    db.scalars.return_value = role_results
+
+    checker = permissions.require_permission("clients:read_all")
+
+    with pytest.raises(HTTPException) as error:
+        await checker(current_user=current_user, db=db)
+
+    assert error.value.status_code == 403
+    db.scalars.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "permission",
+    [
+        "files:read_pending_content",
+        "files:approve",
+        "files:reject",
+    ],
+)
+async def test_admin_is_denied_reviewer_permissions(permission):
+    current_user = SimpleNamespace(id=uuid.uuid4())
+    db = AsyncMock(spec=AsyncSession)
+    role_results = MagicMock()
+    role_results.all.return_value = ["ADMIN"]
+    db.scalars.return_value = role_results
+
+    checker = permissions.require_permission(permission)
 
     with pytest.raises(HTTPException) as error:
         await checker(current_user=current_user, db=db)
