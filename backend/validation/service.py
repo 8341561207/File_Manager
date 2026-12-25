@@ -170,9 +170,10 @@ async def persist_validation_result(
 
     try:
         db.add(run)
+        await db.flush()
         if issue_rows:
             db.add_all(issue_rows)
-        await db.flush()
+            await db.flush()
         from backend.review.review_service import create_review_for_validation
         await create_review_for_validation(db, run)
         await db.commit()

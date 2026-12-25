@@ -514,7 +514,7 @@ async def test_persistence_adds_run_and_issue_rows():
     assert rows[0].validation_run_id == result.validation_run_id
     assert rows[0].issue_type == "ADDED_COLUMN"
     assert rows[0].explanation == issue.explanation
-    db.flush.assert_awaited_once()
+    assert db.flush.await_count == 2
     db.commit.assert_awaited_once()
 
 

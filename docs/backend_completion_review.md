@@ -63,16 +63,18 @@ seeds the four roles; backfills existing files by exact client/type/filename;
 preserves current standard selections; and installs append-only triggers.
 
 The revision chain is linear through `20261224_0004`. Offline upgrade SQL
-compilation succeeded. **No database was changed during this work.** Apply the
-revision to the shared Neon database only through the normal team migration
-process after review.
+compilation succeeded. The isolated test branch was migrated through
+`20261224_0004` and used for PostgreSQL integration tests. The shared app Neon
+database was not intentionally migrated as part of this verification; check it
+separately with `uv run alembic current` while `DATABASE_URL` points to that
+database.
 
 ## Verification
 
-- Full suite: **122 passed, 7 skipped**.
-- Skipped tests are PostgreSQL integration tests because `TEST_DATABASE_URL`
-  is not configured in this workspace. No integration test fell back to the
-  application database.
+- Full suite against the isolated PostgreSQL test database: **129 passed, 0
+  skipped**.
+- The test fixture verified that `TEST_DATABASE_URL` is different from the
+  application `DATABASE_URL`; it never fell back to the application database.
 - Alembic history and offline SQL generation succeeded.
 - FastAPI OpenAPI generation succeeded and includes the backend API routes.
 - B2 was not contacted; storage behavior was tested with the existing mocks.
