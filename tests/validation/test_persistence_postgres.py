@@ -1,7 +1,7 @@
 """Opt-in integration tests for validation persistence.
 
 These tests require a separately provisioned PostgreSQL database configured
-with TEST_DATABASE_URL and already migrated through 20261224_0003. They never
+with TEST_DATABASE_URL and already migrated through 20261224_0004. They never
 fall back to the application DATABASE_URL.
 """
 
@@ -30,7 +30,7 @@ from backend.validation.service import persist_validation_result
 async def validation_db():
     test_url = os.environ.get("TEST_DATABASE_URL")
     if not test_url:
-        pytest.skip("Set TEST_DATABASE_URL to a separate database migrated through 20261224_0003.")
+        pytest.skip("Set TEST_DATABASE_URL to a separate database migrated through 20261224_0004.")
 
     test_target = make_url(test_url)
     app_target = make_url(settings.database_url)
@@ -41,9 +41,9 @@ async def validation_db():
     async with engine.connect() as connection:
         revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
         await connection.rollback()
-        if revision != "20261224_0003":
+        if revision != "20261224_0004":
             await engine.dispose()
-            pytest.fail("The isolated TEST_DATABASE_URL database must be at revision 20261224_0003.")
+            pytest.fail("The isolated TEST_DATABASE_URL database must be at revision 20261224_0004.")
 
         outer_transaction = await connection.begin()
         db = AsyncSession(

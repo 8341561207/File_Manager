@@ -38,3 +38,6 @@ class StandardVersionNotFoundError(ApplicationError):
 
 class StandardNotApprovedError(ApplicationError):
     """Only approved standards may become current."""
+
+class StaleFileVersionError(ApplicationError):
+    """The active standard changed after review began."""

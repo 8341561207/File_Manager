@@ -7,6 +7,8 @@ from backend.database.models.current_standard_files import CurrentStandardFile
 from backend.database.models.client_records import ClientRecord
 from backend.database.models.validation_runs import ValidationRun
 from backend.database.models.validation_issues import ValidationIssue as ValidationIssueModel
+from backend.database.models.review_decisions import ReviewDecision
+from backend.database.models.audit_logs import AuditLog
 
 __all__ = [
     "Client",
@@ -17,4 +19,6 @@ __all__ = [
     "ClientRecord",
     "ValidationRun",
     "ValidationIssueModel",
+    "ReviewDecision",
+    "AuditLog",
 ]

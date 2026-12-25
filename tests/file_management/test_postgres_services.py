@@ -6,6 +6,10 @@ from backend.database.models.clients import Client
 from backend.database.models.files import File
 from backend.database.models.client_current_standard import ClientCurrentStandard
 from backend.database.models.current_standard_files import CurrentStandardFile
+from backend.database.models.standard_file_versions import StandardFileVersion
+from backend.contracts.common import ValidationStatus, ReviewDecisionType
+from backend.database.models.validation_runs import ValidationRun
+from backend.database.models.review_decisions import ReviewDecision
 from backend.file_management.standard_versions import activate_approved_standard, rollback_standard
 from backend.file_management.retrieval import get_current_standard_version, get_standard_file, get_validation_context
 from backend.file_management.storage import LocalStorage
@@ -29,7 +33,56 @@ async def test_standard_activation_physical_table_rollback_and_exact_retrieval(d
                     uploaded_by=uuid.uuid4(), file_status="UPLOADED")
         db.add(file)
         await db.flush()
-        standards.append(await activate_approved_standard(db, file_id=file.file_id, client_id=client.client_id))
+        candidate_version = StandardFileVersion(
+            client_id=client.client_id,
+            file_id=file.file_id,
+            version_no=len(standards) + 1,
+            status="APPROVED",
+            created_by=uuid.uuid4(),
+        )
+        db.add(candidate_version)
+        await db.flush()
+        run = ValidationRun(
+            client_id=client.client_id,
+            file_id=file.file_id,
+            standard_version_id=candidate_version.standard_version_id,
+            status=ValidationStatus.PASSED,
+        )
+        db.add(run)
+        await db.flush()
+        approval = ReviewDecision(
+            validation_run_id=run.validation_run_id,
+            decision=ReviewDecisionType.APPROVED,
+        )
+        db.add(approval)
+        await db.flush()
+        expected = await db.get(
+            ClientCurrentStandard,
+            client.client_id,
+        )
+        expected_file_id = None
+        expected_version_id = None
+        if expected is not None:
+            expected_version = await db.get(
+                StandardFileVersion,
+                expected.standard_version_id,
+            )
+            expected_file_id = (
+                expected_version.file_id
+                if expected_version is not None
+                else None
+            )
+            expected_version_id = expected.standard_version_id
+        standards.append(
+            await activate_approved_standard(
+                db,
+                client_id=client.client_id,
+                file_id=file.file_id,
+                expected_current_file_id=expected_file_id,
+                expected_current_version_id=expected_version_id,
+                approval_decision_id=approval.decision_id,
+            )
+        )
     current = await get_current_standard_version(db, client.client_id)
     assert current.standard_version_id == standards[1].standard_version_id
     assert (await db.get(ClientCurrentStandard, client.client_id)).standard_version_id == standards[1].standard_version_id

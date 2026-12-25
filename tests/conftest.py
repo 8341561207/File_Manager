@@ -113,10 +113,14 @@ async def db(test_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
             text("SELECT version_num FROM alembic_version")
         )
         await connection.rollback()
-        if revision not in {"20261224_0002", "20261224_0003"}:
+        if revision not in {
+            "20261224_0002",
+            "20261224_0003",
+            "20261224_0004",
+        }:
             pytest.fail(
                 "The isolated TEST_DATABASE_URL database must be migrated "
-                "through revision 20261224_0002."
+                "through revision 20261224_0004."
             )
 
         transaction = await connection.begin()

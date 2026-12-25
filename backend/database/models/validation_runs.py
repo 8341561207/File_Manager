@@ -6,7 +6,7 @@ from datetime import datetime
 
 from sqlalchemy import DateTime, Enum, ForeignKey, String, Text
 from sqlalchemy.dialects.postgresql import UUID
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.database.base import Base
 from backend.contracts.common import ValidationStatus, utc_now
@@ -65,4 +65,12 @@ class ValidationRun(Base):
     completed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
+    )
+
+    review_decisions = relationship(
+        "ReviewDecision",
+        back_populates="validation_run",
+        cascade="save-update",
+        passive_deletes=True,
+        order_by="ReviewDecision.decided_at",
     )

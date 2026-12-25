@@ -65,6 +65,28 @@ def require_permission(permission: str):
         )
 
         if not allowed:
+            try:
+                from backend.audit.audit_service import record_audit_event
+
+                await record_audit_event(
+                    db,
+                    actor_id=current_user.id,
+                    actor_role=None,
+                    action="authorization.denied",
+                    entity_type="permission",
+                    entity_id=None,
+                    details={
+                        "permission": permission,
+                        "roles": [
+                            role_name
+                            for role_name in user_roles
+                            if isinstance(role_name, str)
+                        ],
+                    },
+                )
+                await db.commit()
+            except Exception:
+                await db.rollback()
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="You do not have permission to perform this action",

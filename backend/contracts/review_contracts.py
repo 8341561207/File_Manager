@@ -28,13 +28,14 @@ class ReviewDecisionRequest(SharedContract):
     """Decision submitted by an authorized reviewer."""
 
     contract_version: str = "1.0"
+    decision: ReviewDecisionType
+    decision_reason: str | None = None
 
-    review_id: EntityId
-    validation_run_id: EntityId
-    client_id: EntityId
-    file_id: EntityId
-    standard_version_id: EntityId
 
+class ReconsiderDecisionRequest(SharedContract):
+    """Reconsideration of an eligible previously rejected ValidationRun."""
+
+    contract_version: str = "1.0"
     decision: ReviewDecisionType
     decision_reason: str | None = None
 
