@@ -51,8 +51,10 @@ class FileUploadResult(SharedContract):
     file_id: EntityId
     client_id: EntityId
     filename: str
+    file_type: FileType
     file_status: FileStatus
     is_duplicate: bool = False
+    same_name_different_content: bool = False
     message: str | None = None
 
 

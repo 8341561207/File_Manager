@@ -10,10 +10,7 @@
 
 - Uploads reject empty and over-255-character filenames. Valid filenames are
   stored exactly as received; there is no truncation or normalization.
-- Duplicate identity is SHA-256 within a client, across filenames and file
-  types. A duplicate returns the existing metadata and avoids a second B2
-  upload. PostgreSQL advisory transaction locks serialize concurrent requests
-  for the same client/hash.
+- Every upload filename must begin with the registered client prefix and underscore. New filenames can be uploaded as Submission; Standard uploads must use the established Standard filename. Selecting Submission for the Standard filename or Standard for a different filename is rejected with guidance. Repeating the same exact filename and contents returns HTTP 409. Changed contents under the established Standard filename create a pending Standard version; Admin activation is required. Changed contents under an existing Submission filename create a pending Submission version that requires validation and Reviewer approval. A matching hash under a different filename returns the existing file without another B2 object. Advisory locks serialize concurrent hash and filename checks.
 - New uploads create a `PENDING` `logical_file_versions` row. They do not move
   `logical_files.current_file_id`.
 - `list_files` returns only `ACTIVE` versions selected by that pointer. Exact
@@ -35,6 +32,10 @@
   set; shared environments require a configured key.
 - Production configuration requires B2. Local storage remains available for
   development and tests.
+- Admin user management can reactivate accounts, replace a user's role, and
+  permanently remove an account. Permanent removal cascades role links and
+  anonymizes reviewer/audit actor references while retaining review/audit
+  history. The last active Admin cannot be deactivated, demoted, or deleted.
 - Registered APIs cover clients, file upload/list/metadata/history/download,
   current standard and standard download/activation, validation runs/results,
   review decisions/activation retries, and Admin audit reads.

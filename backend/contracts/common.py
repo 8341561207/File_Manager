@@ -23,6 +23,7 @@ class FileStatus(StrEnum):
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
     FAILED = "FAILED"
+    DELETED = "DELETED"
 
 
 class ValidationStatus(StrEnum):

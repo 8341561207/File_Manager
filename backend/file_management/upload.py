@@ -18,7 +18,9 @@ import pandas as pd
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import func, select, text
 from backend.core.config import settings
-from backend.core.exceptions import FileSizeExceededError, InvalidFileContentError, StorageError, UnsupportedFileError
+from backend.core.exceptions import DuplicateFileError, FileSizeExceededError, InvalidFileContentError, StorageError, UnsupportedFileError
+from backend.database.models.clients import Client
+from backend.database.models.current_standard_files import CurrentStandardFile
 from backend.database.models.files import File
 from backend.database.models.logical_files import LogicalFile, LogicalFileVersion
 from backend.file_management.duplicate import find_duplicate
@@ -35,6 +37,7 @@ class ExtractedRecord:
 class UploadOutcome:
     file: File
     duplicate: File | None
+    same_name_different_content: bool = False
 
 def hash_and_validate(content: BinaryIO, filename: str, max_size: int | None = None) -> tuple[str, int, str]:
     extension = PurePath(filename).suffix.lower()
@@ -135,13 +138,71 @@ async def upload_file(db: AsyncSession, *, client_id, filename: str, content: Bi
         raise ValueError("file_type must be STANDARD or SUBMISSION.")
     if not filename or len(filename) > 255:
         raise ValueError("filename must contain 1 to 255 characters.")
+    client = await db.scalar(select(Client).where(
+        Client.client_id == client_id, Client.is_active.is_(True),
+    ))
+    if client is None:
+        raise ValueError("Client was not found or is inactive.")
+    basename = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    stem = PurePath(basename).stem
+    required_prefix = f"{client.client_prefix}_"
+    if not stem.casefold().startswith(required_prefix.casefold()) or len(stem) <= len(required_prefix):
+        raise ValueError(
+            f"Filename must start with the registered client prefix '{required_prefix}'."
+        )
     digest, size, fmt = await asyncio.to_thread(hash_and_validate, content, filename)
     lock_digest = _hashlib.blake2b(f"duplicate:{client_id}:{digest}".encode(), digest_size=8).digest()
     lock_key = int.from_bytes(lock_digest, byteorder="big", signed=True)
     await db.execute(text("SELECT pg_advisory_xact_lock(:lock_key)"), {"lock_key": lock_key})
+
+    identity_bytes = _hashlib.blake2b(f"identity:{client_id}:{filename}".encode(), digest_size=8).digest()
+    identity_lock_key = int.from_bytes(identity_bytes, byteorder="big", signed=True)
+    await db.execute(text("SELECT pg_advisory_xact_lock(:lock_key)"), {"lock_key": identity_lock_key})
+
+    current_standard_name = await db.scalar(select(File.filename).join(
+        CurrentStandardFile, CurrentStandardFile.file_id == File.file_id,
+    ).where(CurrentStandardFile.client_id == client_id))
+    if current_standard_name is None:
+        # A first standard may be uploaded before Admin activates it. Keep its
+        # filename as the standard identity while it is pending.
+        current_standard_name = await db.scalar(select(File.filename).where(
+            File.client_id == client_id,
+            File.file_type == "STANDARD",
+            File.file_status != "DELETED",
+        ).order_by(File.created_at.desc()).limit(1))
+
+    existing_name = await db.scalar(select(File).where(
+        File.client_id == client_id,
+        File.filename == filename,
+        File.file_status != "DELETED",
+    ).order_by(File.created_at.desc()).limit(1))
+    same_name_different_content = existing_name is not None
+    if current_standard_name == filename and file_type != "STANDARD":
+        await db.rollback()
+        raise ValueError(
+            f"'{filename}' is the registered Standard filename. Select Standard to upload a new Standard version."
+        )
+    if file_type == "STANDARD" and current_standard_name is not None and filename != current_standard_name:
+        await db.rollback()
+        raise ValueError(
+            f"To upload a Standard version, use the existing Standard filename '{current_standard_name}'. "
+            f"If '{filename}' is a client submission, select Submission."
+        )
+    if existing_name is not None:
+        if existing_name.file_type != file_type:
+            await db.rollback()
+            raise ValueError(
+                f"'{filename}' is already registered as {existing_name.file_type.title()}. "
+                f"Select {existing_name.file_type.title()} to upload another version."
+            )
+        if existing_name.file_hash == digest:
+            await db.rollback()
+            raise DuplicateFileError(
+                "A file with this name and identical contents already exists for this client."
+            )
+
     duplicate = await find_duplicate(db, digest, client_id=client_id)
     if duplicate:
-        from backend.core.exceptions import DuplicateFileError
         if reject_duplicate:
             await db.rollback()
             raise DuplicateFileError("This file already exists. No need to duplicate the data.")
@@ -149,9 +210,6 @@ async def upload_file(db: AsyncSession, *, client_id, filename: str, content: Bi
         await db.refresh(duplicate)
         return UploadOutcome(duplicate, duplicate)
 
-    identity_bytes = _hashlib.blake2b(f"identity:{client_id}:{file_type}:{filename}".encode(), digest_size=8).digest()
-    identity_lock_key = int.from_bytes(identity_bytes, byteorder="big", signed=True)
-    await db.execute(text("SELECT pg_advisory_xact_lock(:lock_key)"), {"lock_key": identity_lock_key})
     logical = await db.scalar(select(LogicalFile).where(
         LogicalFile.client_id == client_id,
         LogicalFile.file_type == file_type,
@@ -190,4 +248,4 @@ async def upload_file(db: AsyncSession, *, client_id, filename: str, content: Bi
             except Exception:
                 logger.exception("Could not remove orphaned object after file metadata persistence failure; file_id=%s", file_id)
         raise
-    return UploadOutcome(record, duplicate)
+    return UploadOutcome(record, duplicate, same_name_different_content)

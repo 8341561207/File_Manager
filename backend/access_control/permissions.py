@@ -31,6 +31,7 @@ ROLE_PERMISSIONS = {
         "standards:activate",
         "files:read_metadata_all",
         "files:delete_all",
+        "users:manage",
     },
     RoleName.REVIEWER: {
         "clients:read_all",

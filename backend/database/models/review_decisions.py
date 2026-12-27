@@ -22,7 +22,7 @@ class ReviewDecision(Base):
     review_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("reviews.review_id", ondelete="RESTRICT"), nullable=False)
     decision: Mapped[str] = mapped_column(String(16), nullable=False)
     decision_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
-    reviewed_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    reviewed_by: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     reviewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
 
     review = relationship("Review", back_populates="decision")

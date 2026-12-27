@@ -8,12 +8,19 @@ the four B2 settings outside development. Uploads validate CSV/XLSX content,
 enforce the configured size limit, hash the original bytes with SHA-256, and
 preserve the original filename exactly. Names over 255 characters are rejected.
 
-Duplicate identity is `(client_id, file_hash)`: filenames and file type do not
-change the result, and another client has an independent namespace. PostgreSQL
-transaction advisory locks serialize identical concurrent uploads. The lookup
-happens before B2 storage; a duplicate returns the existing file and does not
-create another object or metadata row. The API returns HTTP 200 and
-`is_duplicate=true` for this outcome.
+Every upload filename must start with the registered client prefix followed
+by an underscore, for example `ACME_submission.csv` for prefix `ACME`. A new
+filename can be uploaded as a Submission. Standard uploads must use the
+established Standard filename. Selecting Submission for that filename is
+rejected; selecting Standard for a different filename is rejected with the
+existing Standard filename in the message. Re-uploading the same exact
+filename and same bytes is rejected with HTTP 409. Different bytes under the
+established Standard filename create the next `PENDING` Standard logical
+version. Any byte-level content change, including added records, qualifies.
+Admin activation makes it current. Changed bytes under an existing Submission
+filename create a pending Submission version and still require validation and
+Reviewer approval. Deleted files do not block reuse of their names.
+PostgreSQL advisory locks serialize concurrent hash and filename checks.
 
 ## Logical versions
 

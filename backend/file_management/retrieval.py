@@ -34,7 +34,7 @@ async def get_file(db: AsyncSession, file_id, client_id, *, storage: ObjectStora
     file = await db.scalar(select(File).where(File.file_id == file_id, File.client_id == client_id))
     if file is None:
         raise FileNotFoundError("File was not found for this client.")
-    if file.file_status == "FAILED":
+    if file.file_status in {"FAILED", "DELETED"}:
         raise FileUnavailableError("File is marked unavailable.")
     return await _retrieve(db, file, storage)
 
@@ -46,7 +46,7 @@ async def get_standard_file(db: AsyncSession, standard_version_id, client_id, *,
     if version is None:
         raise StandardVersionNotFoundError("Standard version was not found for this client.")
     file = await db.get(File, version.file_id)
-    if file is None:
+    if file is None or file.file_status in {"FAILED", "DELETED"}:
         raise FileUnavailableError("Standard source file is unavailable.")
     return await _retrieve(db, file, storage)
 
@@ -57,7 +57,7 @@ async def get_validation_context(db: AsyncSession, *, file_id, client_id, standa
         StandardFileVersion.standard_version_id == standard_version_id,
         StandardFileVersion.client_id == client_id,
     ))
-    if file is None:
+    if file is None or file.file_status in {"FAILED", "DELETED"}:
         raise FileNotFoundError("File was not found for this client.")
     if version is None:
         raise StandardVersionNotFoundError("The requested standard version was not found for this client.")

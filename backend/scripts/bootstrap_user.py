@@ -6,6 +6,7 @@ The password is read interactively and is never accepted on the command line.
 
 import argparse
 import asyncio
+import sys
 from getpass import getpass
 from uuid import UUID
 
@@ -52,6 +53,8 @@ def main() -> None:
     confirmation = getpass("Confirm password: ")
     if len(password) < 12 or password != confirmation:
         parser.error("Passwords must match and contain at least 12 characters.")
+    if sys.platform == "win32":
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     asyncio.run(create_user(args.email, args.username, role_name, password, args.client_id))
 
 

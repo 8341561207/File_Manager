@@ -58,5 +58,5 @@ class ReviewDecisionResponse(SharedContract):
     decision_id: EntityId
     review_status: ReviewStatus
     decision_reason: str | None = None
-    reviewed_by: EntityId
+    reviewed_by: EntityId | None = None
     reviewed_at: datetime
