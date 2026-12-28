@@ -36,6 +36,7 @@ from backend.database.session import get_db
 from backend.file_management.retrieval import get_file, list_files
 from backend.file_management.upload import upload_file
 from backend.file_management.versioning import get_file_version
+from backend.file_management.ingestion_workflow import process_partner_upload
 
 
 router = APIRouter(prefix="/files", tags=["files"])
@@ -53,7 +54,6 @@ def _metadata(file: File) -> FileMetadata:
 @router.post("", response_model=FileUploadResult, status_code=status.HTTP_201_CREATED)
 async def upload_client_file(
     client_id: UUID = Form(...),
-    file_type: str = Form(...),
     content: UploadFile = UploadFileParam(...),
     response: Response = None,
     db: AsyncSession = Depends(get_db),
@@ -63,7 +63,7 @@ async def upload_client_file(
         await enforce_client_scope(db, user, client_id)
         outcome = await upload_file(
             db, client_id=client_id, filename=content.filename or "", content=content.file,
-            file_type=file_type, uploaded_by=user.id,
+            file_type="SUBMISSION", uploaded_by=user.id,
         )
     except DuplicateFileError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
@@ -81,21 +81,40 @@ async def upload_client_file(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     if response is not None and outcome.duplicate is not None:
         response.status_code = status.HTTP_200_OK
+    if outcome.duplicate is not None:
+        return FileUploadResult(
+            file_id=outcome.file.file_id,
+            client_id=outcome.file.client_id,
+            filename=outcome.file.filename,
+            file_type=outcome.file.file_type,
+            file_status=outcome.file.file_status,
+            is_duplicate=True,
+            message="This file already exists. Its rows were not ingested again.",
+        )
+    try:
+        processing = await process_partner_upload(
+            db,
+            client_id=client_id,
+            file_id=outcome.file.file_id,
+            uploaded_by=user.id,
+        )
+    except Exception as exc:
+        await db.rollback()
+        row = await db.get(File, outcome.file.file_id)
+        if row is not None:
+            row.file_status = "FAILED"
+            await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="The file was uploaded, but processing failed. Please retry or contact an administrator.",
+        ) from exc
     return FileUploadResult(
         file_id=outcome.file.file_id, client_id=outcome.file.client_id,
         filename=outcome.file.filename, file_type=outcome.file.file_type,
-        file_status=outcome.file.file_status,
-        is_duplicate=outcome.duplicate is not None,
-        same_name_different_content=outcome.same_name_different_content,
-        message=(
-            "This file already exists. No need to duplicate the data."
-            if outcome.duplicate else
-            ("The filename matches an existing Standard, but the contents differ. Stored as a new pending Standard version; Admin activation is required."
-             if outcome.file.file_type == "STANDARD" else
-             "The filename matches an existing Submission, but the contents differ. Stored as a new pending Submission version; validation and Reviewer approval are required.")
-            if outcome.same_name_different_content else
-            "File uploaded."
-        ),
+        file_status=processing.file_status,
+        record_count=processing.record_count,
+        review_id=processing.review_id,
+        message=processing.message,
     )
 
 

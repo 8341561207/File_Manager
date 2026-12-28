@@ -26,7 +26,7 @@ async def test_dummy_csv_and_xlsx_uploads_validate_end_to_end(db, tmp_path, monk
         standard_path = fixtures / f"standard.{extension}"
         submission_path = fixtures / f"submission.{extension}"
         standard = await upload_file(
-            db, client_id=client.client_id, filename=standard_path.name,
+            db, client_id=client.client_id, filename=f"{client.client_prefix}_{standard_path.name}",
             content=BytesIO(standard_path.read_bytes()), file_type="STANDARD",
             uploaded_by=uuid.uuid4(), storage=storage,
         )
@@ -36,7 +36,7 @@ async def test_dummy_csv_and_xlsx_uploads_validate_end_to_end(db, tmp_path, monk
         assert current_standard.file_id == standard.file.file_id
 
         submission = await upload_file(
-            db, client_id=client.client_id, filename=submission_path.name,
+            db, client_id=client.client_id, filename=f"{client.client_prefix}_{submission_path.name}",
             content=BytesIO(submission_path.read_bytes()), file_type="SUBMISSION",
             uploaded_by=uuid.uuid4(), storage=storage,
         )

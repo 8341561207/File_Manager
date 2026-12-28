@@ -46,7 +46,7 @@ async def test_activation_service_marks_review_activated_and_is_idempotent(monke
     review = SimpleNamespace(
         review_id=review_id, validation_run_id=uuid4(), client_id=client_id,
         file_id=file_id, standard_version_id=uuid4(), expected_current_file_id=None,
-        status=ReviewStatus.APPROVED_PENDING_ACTIVATION.value,
+        proposed_schema=None, status=ReviewStatus.APPROVED_PENDING_ACTIVATION.value,
     )
     decision = SimpleNamespace(decision_id=decision_id, decision="APPROVED")
     db = SimpleNamespace(scalar=AsyncMock(side_effect=[review, decision]), flush=AsyncMock())

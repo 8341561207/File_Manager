@@ -73,9 +73,9 @@ async def test_engine() -> AsyncIterator[AsyncEngine]:
             if entry.get("loc")
         }
         if {"database_url", "test_database_url"} <= invalid_fields:
-            pytest.skip("Set TEST_DATABASE_URL to a separate database migrated through 20261224_0004.")
+            pytest.skip("Set TEST_DATABASE_URL to a separate database migrated through 20261228_0006.")
         if "test_database_url" in invalid_fields:
-            pytest.skip("Set TEST_DATABASE_URL to a separate database migrated through 20261224_0004.")
+            pytest.skip("Set TEST_DATABASE_URL to a separate database migrated through 20261228_0006.")
         if "database_url" in invalid_fields:
             pytest.fail(
                 "DATABASE_URL is required to verify that TEST_DATABASE_URL "
@@ -106,9 +106,9 @@ async def test_engine() -> AsyncIterator[AsyncEngine]:
             async with engine.connect() as connection:
                 revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
         except Exception:
-            pytest.fail("The isolated TEST_DATABASE_URL database must be migrated through revision 20261224_0004.", pytrace=False)
-        if revision != "20261224_0004":
-            pytest.fail("The isolated TEST_DATABASE_URL database must be migrated through revision 20261224_0004.", pytrace=False)
+            pytest.fail("The isolated TEST_DATABASE_URL database must be migrated through revision 20261228_0006.", pytrace=False)
+        if revision != "20261228_0006":
+            pytest.fail("The isolated TEST_DATABASE_URL database must be migrated through revision 20261228_0006.", pytrace=False)
         yield engine
     finally:
         await engine.dispose()

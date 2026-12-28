@@ -43,9 +43,7 @@ export default function App() {
   const [newPassword, setNewPassword] = useState("");
   const [newRole, setNewRole] = useState("VIEWER");
   const [upload, setUpload] = useState(null);
-  const [fileType, setFileType] = useState("SUBMISSION");
   const [result, setResult] = useState(null);
-  const [lastUpload, setLastUpload] = useState(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -148,20 +146,11 @@ export default function App() {
     setBusy(true); setError(""); setResult(null);
     const formElement = event.currentTarget;
     try {
-      const form = new FormData(); form.append("client_id", clientId); form.append("file_type", fileType); form.append("content", upload);
+      const form = new FormData(); form.append("client_id", clientId); form.append("content", upload);
       const data = await request("/files", { token, method: "POST", body: form });
-      setResult(data); setLastUpload({ file_id: data.file_id, file_type: data.file_type || fileType, client_id: clientId }); setUpload(null); formElement.reset();
+      setResult(data); setUpload(null); formElement.reset();
       await loadFiles();
-      setNotice(data.message || (data.is_duplicate ? "Duplicate detected. Existing file reused." : "Upload complete."));
-    } catch (err) { fail(err); }
-    finally { setBusy(false); }
-  }
-
-  async function activateStandard(fileId) {
-    setBusy(true); setError("");
-    try {
-      const data = await request(`/standards/${fileId}/activate?client_id=${encodeURIComponent(clientId)}`, { token, method: "POST" });
-      setResult(data); setNotice(`Standard version ${data.version_no} is active.`); await loadFiles();
+      setNotice(data.message || "Upload complete.");
     } catch (err) { fail(err); }
     finally { setBusy(false); }
   }
@@ -220,17 +209,8 @@ export default function App() {
     try {
       await request(`/files/${file.file_id}?client_id=${encodeURIComponent(file.client_id)}`, { token, method: "DELETE" });
       setNotice(`Deleted ${file.filename} from storage.`);
-      if (lastUpload?.file_id === file.file_id) { setLastUpload(null); setResult(null); }
+      if (result?.file_id === file.file_id) setResult(null);
       await loadFiles(file.client_id);
-    } catch (err) { fail(err); }
-    finally { setBusy(false); }
-  }
-
-  async function validateFile(fileId) {
-    setBusy(true); setError(""); setResult(null);
-    try {
-      const data = await request("/validations", { token, method: "POST", body: JSON.stringify({ client_id: clientId, file_id: fileId }) });
-      setResult(data); setNotice(`Validation finished: ${data.overall_status}.`); await loadReviews().catch(() => {});
     } catch (err) { fail(err); }
     finally { setBusy(false); }
   }
@@ -249,7 +229,11 @@ export default function App() {
         decision_reason: decision === "APPROVED" ? "Approved in the review workspace." : "Rejected in the review workspace.",
       };
       const data = await request(`/reviews/${review.review_id}/decision`, { token, method: "POST", body: JSON.stringify(body) });
-      setResult(data); setNotice(`Review ${decision.toLowerCase()}: ${data.review_status}.`); await loadReviews();
+      setResult(data);
+      setNotice(decision === "REJECTED"
+        ? "Changes rejected. This file will not be processed."
+        : "Changes accepted. The updated schema was saved and the file was processed.");
+      await loadReviews();
       if (review.client_id === clientId) await loadFiles();
     } catch (err) { fail(err); }
     finally { setBusy(false); }
@@ -299,27 +283,24 @@ export default function App() {
             </section>
 
             <div className="two-col">
-              <section className="panel upload-panel"><div className="panel-heading"><div><h2>Upload a file</h2><p>CSV and Excel workbooks are supported. Filename must start with {selectedClient?.client_prefix || "the client prefix"}_. Use the existing Standard filename for Standard versions; use Submission for a different filename.</p></div><span className="step-badge">02</span></div>
+              <section className="panel upload-panel"><div className="panel-heading"><div><h2>Upload partner data</h2><p>Upload a CSV or Excel workbook. The filename must start with {selectedClient?.client_prefix || "the client prefix"}_. Matching structures are processed automatically; column changes go to review.</p></div><span className="step-badge">02</span></div>
                 <form onSubmit={uploadFile} className="stack">
-                  <label>File purpose<select value={fileType} onChange={e => setFileType(e.target.value)}><option value="SUBMISSION">Client submission</option><option value="STANDARD">Standard template</option></select></label>
                   <label className="file-drop"><span className="upload-icon">?</span><strong>{upload?.name || "Choose a CSV or Excel file"}</strong><small>CSV or XLSX  up to configured upload limit</small><input type="file" accept=".csv,.xlsx" onChange={e => setUpload(e.target.files?.[0] || null)} required /></label>
                   <Button disabled={busy || !clientId || !upload}>{busy ? "Working" : "Upload file"}</Button>
                 </form>
               </section>
               <section className="panel result-panel"><div className="panel-heading"><div><h2>Latest result</h2><p>Upload, validation, activation, or review response.</p></div><span className="result-dot" /></div>
                 {result ? <pre className="result-json">{JSON.stringify(result, null, 2)}</pre> : <div className="empty-state compact"><span>?</span><strong>No result yet</strong><p>Actions and validation findings will appear here.</p></div>}
-                {lastUpload && lastUpload.file_type === "SUBMISSION" && <Button variant="small" disabled={busy || lastUpload.client_id !== clientId || lastUpload.file_id !== result?.file_id} onClick={() => validateFile(lastUpload.file_id)}>Validate uploaded submission</Button>}
-                {lastUpload && lastUpload.file_type === "STANDARD" && <Button variant="small" disabled={busy || lastUpload.client_id !== clientId || lastUpload.file_id !== result?.file_id} onClick={() => activateStandard(lastUpload.file_id)}>Activate uploaded standard</Button>}
               </section>
             </div>
 
             <section className="panel files-panel"><div className="panel-heading"><div><h2>Client files</h2><p>{selectedClient ? `Files saved for ${selectedClient.client_name}.` : "Choose a client to view files."}</p></div><span className="count-pill">{files.length} files</span></div>
-              {!clientId ? <div className="empty-state"><span>?</span><strong>Select a client</strong><p>Choose or create a client to get started.</p></div> : files.length === 0 ? <div className="empty-state"><span>?</span><strong>No files uploaded yet</strong><p>Upload a Standard or Submission file. The filename must start with this client's prefix.</p></div> : <div className="table-scroll"><table><thead><tr><th>File</th><th>Type</th><th>Status</th><th>Uploaded</th><th>Actions</th></tr></thead><tbody>{files.map(f => <tr key={f.file_id}><td><div className="file-name"><span className="file-icon">{f.file_format === "CSV" ? "CSV" : "XLS"}</span><span><strong>{f.filename}</strong><small>{f.file_id.slice(0, 8)}</small></span></div></td><td><span className={`type-tag ${f.file_type.toLowerCase()}`}>{f.file_type}</span></td><td>{f.file_status}</td><td>{new Date(f.uploaded_at).toLocaleString()}</td><td><div className="row-actions">{f.file_type === "STANDARD" && <Button variant="small" disabled={busy} onClick={() => activateStandard(f.file_id)}>Activate</Button>}{f.file_type === "SUBMISSION" && <Button variant="small" disabled={busy} onClick={() => validateFile(f.file_id)}>Validate</Button>}{isAdmin && <Button variant="small danger" disabled={busy} onClick={() => deleteFile(f)}>Delete</Button>}<a className="text-link" href={`${API}/files/${f.file_id}/download?client_id=${encodeURIComponent(clientId)}`} onClick={async e => { e.preventDefault(); try { const response = await fetch(`${API}/files/${f.file_id}/download?client_id=${encodeURIComponent(clientId)}`, { headers: { Authorization: `Bearer ${token}` } }); if (!response.ok) throw new Error("Download failed"); const blob = await response.blob(); const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = f.filename; a.click(); URL.revokeObjectURL(url); } catch (err) { fail(err); } }}>Download</a></div></td></tr>)}</tbody></table></div>}
+              {!clientId ? <div className="empty-state"><span>?</span><strong>Select a client</strong><p>Choose or create a client to get started.</p></div> : files.length === 0 ? <div className="empty-state"><span>?</span><strong>No processed files yet</strong><p>Upload partner data. Files with column changes appear in the review queue.</p></div> : <div className="table-scroll"><table><thead><tr><th>File</th><th>Status</th><th>Uploaded</th><th>Actions</th></tr></thead><tbody>{files.map(f => <tr key={f.file_id}><td><div className="file-name"><span className="file-icon">{f.file_format === "CSV" ? "CSV" : "XLS"}</span><span><strong>{f.filename}</strong><small>{f.file_id.slice(0, 8)}</small></span></div></td><td>{f.file_status}</td><td>{new Date(f.uploaded_at).toLocaleString()}</td><td><div className="row-actions">{isAdmin && <Button variant="small danger" disabled={busy} onClick={() => deleteFile(f)}>Delete</Button>}<a className="text-link" href={`${API}/files/${f.file_id}/download?client_id=${encodeURIComponent(clientId)}`} onClick={async e => { e.preventDefault(); try { const response = await fetch(`${API}/files/${f.file_id}/download?client_id=${encodeURIComponent(clientId)}`, { headers: { Authorization: `Bearer ${token}` } }); if (!response.ok) throw new Error("Download failed"); const blob = await response.blob(); const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = f.filename; link.click(); URL.revokeObjectURL(url); } catch (err) { fail(err); } }}>Download</a></div></td></tr>)}</tbody></table></div>}
             </section>
           </> : tab === "reviews" ? <>
-            <section className="page-heading"><div><p className="eyebrow">QUALITY CONTROL</p><h1>Review queue</h1><p className="muted">Review validation candidates and record a decision.</p></div><Button variant="subtle" onClick={() => loadReviews().catch(fail)}>? Refresh</Button></section>
-            <section className="panel files-panel"><div className="panel-heading"><div><h2>Pending reviews</h2><p>Approval activates the candidate version. Rejection keeps it inactive.</p></div><span className="count-pill">{reviews.length} items</span></div>
-              {reviews.length === 0 ? <div className="empty-state"><span>?</span><strong>Queue is clear</strong><p>Validated submissions that need a decision will appear here.</p></div> : <div className="review-list">{reviews.map(r => <article className="review-card" key={r.review_id}><div className="review-icon">?</div><div className="review-info"><div className="review-title"><strong>Submission {r.file_id.slice(0, 8)}</strong><span className={`status-tag ${r.review_status.toLowerCase()}`}>{r.review_status.replaceAll("_", " ")}</span></div><p>Client <code>{r.client_id.slice(0, 8)}</code>  Validation <code>{r.validation_run_id.slice(0, 8)}</code></p><small>Created {new Date(r.created_at).toLocaleString()}</small></div>{r.review_status === "PENDING_REVIEW" && <div className="review-actions"><Button variant="reject" disabled={busy} onClick={() => decide(r, "REJECTED")}>Reject</Button><Button disabled={busy} onClick={() => decide(r, "APPROVED")}>Approve & activate</Button></div>}</article>)}</div>}
+            <section className="page-heading"><div><p className="eyebrow">QUALITY CONTROL</p><h1>Review queue</h1><p className="muted">Review column changes before they are accepted and processed.</p></div><Button variant="subtle" onClick={() => loadReviews().catch(fail)}>Refresh</Button></section>
+            <section className="panel files-panel"><div className="panel-heading"><div><h2>Column changes to review</h2><p>Accept changes to update this client’s schema and process the file, or reject to leave it unprocessed.</p></div><span className="count-pill">{reviews.length} items</span></div>
+              {reviews.length === 0 ? <div className="empty-state"><span>?</span><strong>No column changes to review</strong><p>New files with an accepted structure are processed automatically.</p></div> : <div className="review-list">{reviews.map(r => <article className="review-card" key={r.review_id}><div className="review-icon">?</div><div className="review-info"><div className="review-title"><strong>{r.filename || `File ${r.file_id.slice(0, 8)}`}</strong><span className={`status-tag ${r.review_status.toLowerCase()}`}>{r.review_status.replaceAll("_", " ")}</span></div><p>Client <code>{r.client_id.slice(0, 8)}</code></p><div className="review-changes">{r.issues.map(issue => <div className="review-change" key={issue.issue_id}><strong>{issue.issue_type.replaceAll("_", " ")}</strong><p>{issue.explanation}</p></div>)}</div><small>Uploaded {new Date(r.created_at).toLocaleString()}</small></div>{r.review_status === "PENDING_REVIEW" && <div className="review-actions"><Button variant="reject" disabled={busy} onClick={() => decide(r, "REJECTED")}>Reject file</Button><Button disabled={busy} onClick={() => decide(r, "APPROVED")}>Accept changes & process</Button></div>}</article>)}</div>}
             </section>
           </> : <>
             <section className="page-heading"><div><p className="eyebrow">ADMINISTRATION</p><h1>User management</h1><p className="muted">Manage account status and roles, and create users.</p></div><div className="row-actions"><Button onClick={() => { setError(""); setUserModalOpen(true); }}>Add user</Button><Button variant="subtle" onClick={() => loadUsers().catch(fail)}>Refresh</Button></div></section>

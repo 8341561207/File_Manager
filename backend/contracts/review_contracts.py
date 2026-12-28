@@ -1,6 +1,7 @@
 """Shared review and approval contracts."""
 
 from datetime import datetime
+from pydantic import Field
 
 from backend.contracts.common import (
     EntityId,
@@ -8,6 +9,7 @@ from backend.contracts.common import (
     ReviewStatus,
     SharedContract,
 )
+from backend.contracts.validation_contracts import ValidationIssue
 
 
 class ReviewItem(SharedContract):
@@ -19,7 +21,9 @@ class ReviewItem(SharedContract):
     validation_run_id: EntityId
     client_id: EntityId
     file_id: EntityId
-    standard_version_id: EntityId
+    standard_version_id: EntityId | None = None
+    filename: str | None = None
+    issues: list[ValidationIssue] = Field(default_factory=list)
 
     review_status: ReviewStatus
     expected_current_file_id: EntityId | None = None
@@ -35,7 +39,7 @@ class ReviewDecisionRequest(SharedContract):
     validation_run_id: EntityId
     client_id: EntityId
     file_id: EntityId
-    standard_version_id: EntityId
+    standard_version_id: EntityId | None = None
     expected_current_file_id: EntityId | None = None
 
     decision: ReviewDecisionType
@@ -51,7 +55,7 @@ class ReviewDecisionResponse(SharedContract):
     validation_run_id: EntityId
     client_id: EntityId
     file_id: EntityId
-    standard_version_id: EntityId
+    standard_version_id: EntityId | None = None
     expected_current_file_id: EntityId | None = None
 
     decision: ReviewDecisionType

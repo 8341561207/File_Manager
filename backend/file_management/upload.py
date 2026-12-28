@@ -177,11 +177,6 @@ async def upload_file(db: AsyncSession, *, client_id, filename: str, content: Bi
         File.file_status != "DELETED",
     ).order_by(File.created_at.desc()).limit(1))
     same_name_different_content = existing_name is not None
-    if current_standard_name == filename and file_type != "STANDARD":
-        await db.rollback()
-        raise ValueError(
-            f"'{filename}' is the registered Standard filename. Select Standard to upload a new Standard version."
-        )
     if file_type == "STANDARD" and current_standard_name is not None and filename != current_standard_name:
         await db.rollback()
         raise ValueError(
@@ -189,12 +184,6 @@ async def upload_file(db: AsyncSession, *, client_id, filename: str, content: Bi
             f"If '{filename}' is a client submission, select Submission."
         )
     if existing_name is not None:
-        if existing_name.file_type != file_type:
-            await db.rollback()
-            raise ValueError(
-                f"'{filename}' is already registered as {existing_name.file_type.title()}. "
-                f"Select {existing_name.file_type.title()} to upload another version."
-            )
         if existing_name.file_hash == digest:
             await db.rollback()
             raise DuplicateFileError(
