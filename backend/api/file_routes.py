@@ -86,7 +86,6 @@ async def upload_client_file(
             file_id=outcome.file.file_id,
             client_id=outcome.file.client_id,
             filename=outcome.file.filename,
-            file_type=outcome.file.file_type,
             file_status=outcome.file.file_status,
             is_duplicate=True,
             message="This file already exists. Its rows were not ingested again.",
@@ -110,7 +109,7 @@ async def upload_client_file(
         ) from exc
     return FileUploadResult(
         file_id=outcome.file.file_id, client_id=outcome.file.client_id,
-        filename=outcome.file.filename, file_type=outcome.file.file_type,
+        filename=outcome.file.filename,
         file_status=processing.file_status,
         record_count=processing.record_count,
         review_id=processing.review_id,

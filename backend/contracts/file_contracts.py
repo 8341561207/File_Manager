@@ -51,10 +51,8 @@ class FileUploadResult(SharedContract):
     file_id: EntityId
     client_id: EntityId
     filename: str
-    file_type: FileType
     file_status: FileStatus
     is_duplicate: bool = False
-    same_name_different_content: bool = False
     record_count: int = 0
     review_id: EntityId | None = None
     message: str | None = None

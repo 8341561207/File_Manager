@@ -37,7 +37,6 @@ class ExtractedRecord:
 class UploadOutcome:
     file: File
     duplicate: File | None
-    same_name_different_content: bool = False
 
 def hash_and_validate(content: BinaryIO, filename: str, max_size: int | None = None) -> tuple[str, int, str]:
     extension = PurePath(filename).suffix.lower()
@@ -176,7 +175,6 @@ async def upload_file(db: AsyncSession, *, client_id, filename: str, content: Bi
         File.filename == filename,
         File.file_status != "DELETED",
     ).order_by(File.created_at.desc()).limit(1))
-    same_name_different_content = existing_name is not None
     if file_type == "STANDARD" and current_standard_name is not None and filename != current_standard_name:
         await db.rollback()
         raise ValueError(
@@ -237,4 +235,4 @@ async def upload_file(db: AsyncSession, *, client_id, filename: str, content: Bi
             except Exception:
                 logger.exception("Could not remove orphaned object after file metadata persistence failure; file_id=%s", file_id)
         raise
-    return UploadOutcome(record, duplicate, same_name_different_content)
+    return UploadOutcome(record, duplicate)
