@@ -2,7 +2,7 @@
 """Authentication API routes."""
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.access_control.authentication import get_current_user
@@ -31,7 +31,8 @@ async def login(
 ):
     """Authenticate a user and return a JWT access token."""
 
-    statement = select(User).where(User.email == credentials.email)
+    email = credentials.email.strip().casefold()
+    statement = select(User).where(func.lower(func.trim(User.email)) == email)
     user = await db.scalar(statement)
 
     # Use the same error for unknown email and incorrect password.

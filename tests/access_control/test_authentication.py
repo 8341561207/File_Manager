@@ -43,6 +43,36 @@ async def test_login_awaits_async_user_query(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_login_normalizes_email_before_lookup(monkeypatch):
+    user = SimpleNamespace(
+        id=uuid.uuid4(),
+        username="reviewer",
+        email="reviewer@example.test",
+        password_hash="hashed",
+        is_active=True,
+    )
+    db = AsyncMock(spec=AsyncSession)
+
+    async def find_user(statement):
+        compiled = statement.compile()
+        assert "lower(trim(users.email))" in str(compiled)
+        assert "reviewer@example.test" in compiled.params.values()
+        return user
+
+    db.scalar.side_effect = find_user
+    monkeypatch.setattr(auth_routes, "verify_password", lambda *_: True)
+    monkeypatch.setattr(auth_routes, "create_access_token", lambda _: "token")
+
+    response = await auth_routes.login(
+        LoginRequest(email=" REVIEWER@EXAMPLE.TEST ", password="password"),
+        db,
+    )
+
+    assert response.access_token == "token"
+    db.scalar.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_current_user_awaits_async_user_lookup(monkeypatch):
     user_id = uuid.uuid4()
     user = SimpleNamespace(id=user_id, is_active=True)
