@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.access_control.permissions import require_permission
 from backend.audit.audit_service import record_audit_event
 from backend.core.security import hash_password
+from backend.database.models.clients import Client
 from backend.database.models.roles import Role
 from backend.database.models.user_roles import UserRole
 from backend.database.models.users import User
@@ -25,7 +26,8 @@ class UserCreate(BaseModel):
     username: str = Field(min_length=1, max_length=100)
     email: str = Field(min_length=3, max_length=255)
     password: str = Field(min_length=12, max_length=128)
-    role: Literal["ADMIN", "REVIEWER", "VIEWER"]
+    role: Literal["ADMIN", "REVIEWER", "VIEWER", "CLIENT"]
+    client_id: UUID | None = None
 
 
 class UserRoleUpdate(BaseModel):
@@ -41,6 +43,7 @@ class UserAdminItem(BaseModel):
     id: UUID
     username: str
     email: str
+    client_id: UUID | None = None
     roles: list[str]
     is_active: bool
     created_at: datetime
@@ -65,6 +68,7 @@ async def list_users(
                 id=user.id,
                 username=user.username,
                 email=user.email,
+                client_id=user.client_id,
                 roles=[],
                 is_active=user.is_active,
                 created_at=user.created_at,
@@ -85,6 +89,17 @@ async def create_user(
     email = payload.email.strip().casefold()
     if not username:
         raise HTTPException(status_code=422, detail="Username cannot be blank.")
+    if payload.role == "CLIENT":
+        if payload.client_id is None:
+            raise HTTPException(status_code=422, detail="A client account must be assigned to a client.")
+        client = await db.scalar(select(Client).where(
+            Client.client_id == payload.client_id,
+            Client.is_active.is_(True),
+        ))
+        if client is None:
+            raise HTTPException(status_code=404, detail="Client was not found or is inactive.")
+    elif payload.client_id is not None:
+        raise HTTPException(status_code=422, detail="Only CLIENT accounts can be assigned to a client.")
     existing_username = await db.scalar(select(User.id).where(
         func.lower(func.trim(User.username)) == username.casefold(),
     ))
@@ -99,8 +114,14 @@ async def create_user(
     if role is None:
         raise HTTPException(status_code=503, detail="Role seed data is missing. Apply the current database migrations.")
 
-    user = User(id=uuid4(), username=username, email=email,
-                password_hash=hash_password(payload.password), is_active=True)
+    user = User(
+        id=uuid4(),
+        username=username,
+        email=email,
+        password_hash=hash_password(payload.password),
+        client_id=payload.client_id,
+        is_active=True,
+    )
     db.add(user)
     try:
         await db.flush()
@@ -112,7 +133,7 @@ async def create_user(
             action="user.created",
             entity_type="user",
             entity_id=user.id,
-            details={"role": payload.role},
+            details={"role": payload.role, "client_id": str(payload.client_id) if payload.client_id else None},
         )
         await db.commit()
         await db.refresh(user)
@@ -133,6 +154,7 @@ async def create_user(
         id=user.id,
         username=user.username,
         email=user.email,
+        client_id=user.client_id,
         roles=[payload.role],
         is_active=user.is_active,
         created_at=user.created_at,
@@ -187,6 +209,7 @@ async def deactivate_user(
         id=target.id,
         username=target.username,
         email=target.email,
+        client_id=target.client_id,
         roles=roles,
         is_active=target.is_active,
         created_at=target.created_at,
@@ -228,7 +251,7 @@ async def update_user_status(
         await db.refresh(target)
     return UserAdminItem(
         id=target.id, username=target.username, email=target.email,
-        roles=roles, is_active=target.is_active, created_at=target.created_at,
+        client_id=target.client_id, roles=roles, is_active=target.is_active, created_at=target.created_at,
     )
 
 
@@ -263,6 +286,8 @@ async def update_user_role(
         if active_admins <= 1:
             raise HTTPException(status_code=409, detail="The last active Admin must keep the Admin role.")
     if set(old_roles) != {payload.role}:
+        if "CLIENT" in old_roles:
+            target.client_id = None
         has_selected_role = any(assignment.role_id == role.id for assignment in assignments)
         for assignment in assignments:
             if assignment.role_id != role.id:
@@ -277,7 +302,7 @@ async def update_user_role(
         await db.commit()
     return UserAdminItem(
         id=target.id, username=target.username, email=target.email,
-        roles=[payload.role], is_active=target.is_active, created_at=target.created_at,
+        client_id=target.client_id, roles=[payload.role], is_active=target.is_active, created_at=target.created_at,
     )
 
 

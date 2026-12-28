@@ -19,6 +19,7 @@ class CurrentUserResponse(SharedContract):
     id: UUID
     username: str
     email: str
+    client_id: UUID | None = None
 
 
 class LoginResponse(SharedContract):
