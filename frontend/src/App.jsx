@@ -23,21 +23,13 @@ function Button({ children, variant = "primary", ...props }) {
   return <button className={`button ${variant}`} {...props}>{children}</button>;
 }
 
-function getClientUploadLink(clientId) {
-  const url = new URL(window.location.href);
-  url.search = "";
-  url.hash = "";
-  url.searchParams.set("client_id", clientId);
-  return url.toString();
-}
-
 export default function App() {
   const [token, setToken] = useState(() => sessionStorage.getItem("access_token") || "");
   const [user, setUser] = useState(() => JSON.parse(sessionStorage.getItem("user") || "null"));
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [clients, setClients] = useState([]);
-  const [clientId, setClientId] = useState(() => new URLSearchParams(window.location.search).get("client_id") || "");
+  const [clientId, setClientId] = useState("");
   const [files, setFiles] = useState([]);
   const [reviews, setReviews] = useState([]);
   const [users, setUsers] = useState([]);
@@ -50,7 +42,6 @@ export default function App() {
   const [newEmail, setNewEmail] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [newRole, setNewRole] = useState("VIEWER");
-  const [newUserClientId, setNewUserClientId] = useState("");
   const [upload, setUpload] = useState(null);
   const [result, setResult] = useState(null);
   const [notice, setNotice] = useState("");
@@ -65,13 +56,9 @@ export default function App() {
   }
 
   async function loadClients(auth = token) {
-    const rows = await request(user?.client_id ? "/clients/mine" : "/clients", { token: auth });
+    const rows = await request("/clients", { token: auth });
     setClients(rows);
-    const requestedClientId = new URLSearchParams(window.location.search).get("client_id");
-    setClientId(current => rows.some(row => row.client_id === current)
-      ? current
-      : rows.find(row => row.client_id === requestedClientId)?.client_id || rows[0]?.client_id || "");
-    return rows;
+    if (!clientId && rows.length) setClientId(rows[0].client_id);
   }
 
   async function loadFiles(id = clientId) {
@@ -91,34 +78,16 @@ export default function App() {
     return rows;
   }
 
-  async function copyClientUploadLink(clientId) {
-    try {
-      await navigator.clipboard.writeText(getClientUploadLink(clientId));
-      setError("");
-      setNotice("Upload link copied. Share the client's login credentials separately.");
-    } catch {
-      fail(new Error("Could not copy the link. Open it and copy the address from the browser."));
-    }
-  }
-
   useEffect(() => {
     if (!token) return;
     loadClients().catch(fail);
-    if (user?.client_id) {
-      setIsAdmin(false);
-      setReviews([]);
-      setUsers([]);
-    } else {
-      loadReviews().catch(() => {});
-      loadUsers().catch(() => setIsAdmin(false));
-    }
+    loadReviews().catch(() => {});
+    loadUsers().then(() => { if (clientId) loadFiles(clientId).catch(fail); }).catch(() => setIsAdmin(false));
   }, [token]);
 
   useEffect(() => {
-    if (token && clientId && clients.some(client => client.client_id === clientId)) {
-      loadFiles(clientId).catch(fail);
-    }
-  }, [token, clientId, clients, isAdmin]);
+    if (token && clientId) loadFiles(clientId).catch(fail);
+  }, [token, clientId]);
 
   async function login(event) {
     event.preventDefault(); setBusy(true); setError("");
@@ -152,16 +121,10 @@ export default function App() {
       const created = await request("/users", {
         token,
         method: "POST",
-        body: JSON.stringify({
-          username: newUsername,
-          email: newEmail,
-          password: newPassword,
-          role: newRole,
-          client_id: newRole === "CLIENT" ? newUserClientId : null,
-        }),
+        body: JSON.stringify({ username: newUsername, email: newEmail, password: newPassword, role: newRole }),
       });
       setUsers(current => [created, ...current]);
-      setNewUsername(""); setNewEmail(""); setNewPassword(""); setNewRole("VIEWER"); setNewUserClientId("");
+      setNewUsername(""); setNewEmail(""); setNewPassword(""); setNewRole("VIEWER");
       setUserModalOpen(false);
       setNotice(`${created.role || newRole} account created for ${created.email}.`);
     } catch (err) {
@@ -306,7 +269,7 @@ export default function App() {
         <a className="brand" href="#top"><span className="brand-mark small">F</span><span>File Manager<small>CLIENT WORKSPACE</small></span></a>
         <div className="side-label">WORKSPACE</div>
         <button className={`nav-item ${tab === "files" ? "active" : ""}`} onClick={() => setTab("files")}><span>?</span> Files & validation</button>
-        {!user?.client_id && <button className={`nav-item ${tab === "reviews" ? "active" : ""}`} onClick={() => { setTab("reviews"); loadReviews().catch(fail); }}><span>R</span> Review queue <b>{reviews.length}</b></button>}
+        <button className={`nav-item ${tab === "reviews" ? "active" : ""}`} onClick={() => { setTab("reviews"); loadReviews().catch(fail); }}><span>R</span> Review queue <b>{reviews.length}</b></button>
         {isAdmin && <button className={`nav-item ${tab === "users" ? "active" : ""}`} onClick={() => { setTab("users"); loadUsers().catch(fail); }}><span>U</span> User management <b>{users.length}</b></button>}
         <div className="side-bottom"><span className="avatar">{user?.username?.[0]?.toUpperCase() || "U"}</span><span className="user-meta"><strong>{user?.username}</strong><small>{user?.email}</small></span><button className="logout" onClick={logout} title="Sign out">?</button></div>
       </aside>
@@ -321,8 +284,8 @@ export default function App() {
             <section className="page-heading"><div><p className="eyebrow">CLIENT OPERATIONS</p><h1>Files & validation</h1><p className="muted">Upload standards and submissions, then review validation results.</p></div><Button variant="subtle" onClick={() => { loadClients().catch(fail); loadFiles().catch(fail); }}>? Refresh</Button></section>
             <section className="panel client-panel">
               <div className="panel-heading"><div><h2>Client workspace</h2><p>Select the client whose files you want to manage.</p></div><span className="step-badge">01</span></div>
-              <div className="client-row"><label className="grow">Active client<select value={clientId} disabled={Boolean(user?.client_id)} onChange={e => setClientId(e.target.value)}><option value="">Choose a client</option>{clients.map(c => <option key={c.client_id} value={c.client_id}>{c.client_name}  {c.client_prefix}</option>)}</select></label><div className="client-id"><span>CLIENT ID</span><code>{clientId || ""}</code></div></div>
-              {!user?.client_id && <details className="create-client"><summary>+ Create a client</summary><form onSubmit={createClient} className="create-grid"><label>Client name<input value={clientName} onChange={e => setClientName(e.target.value)} required maxLength={150} placeholder="Example Client" /></label><label>Unique prefix<input value={clientPrefix} onChange={e => setClientPrefix(e.target.value.toUpperCase())} required maxLength={30} placeholder="EXAMPLE" /></label><Button disabled={busy}>Create client</Button></form></details>}
+              <div className="client-row"><label className="grow">Active client<select value={clientId} onChange={e => setClientId(e.target.value)}><option value="">Choose a client</option>{clients.map(c => <option key={c.client_id} value={c.client_id}>{c.client_name}  {c.client_prefix}</option>)}</select></label><div className="client-id"><span>CLIENT ID</span><code>{clientId || ""}</code></div></div>
+              <details className="create-client"><summary>+ Create a client</summary><form onSubmit={createClient} className="create-grid"><label>Client name<input value={clientName} onChange={e => setClientName(e.target.value)} required maxLength={150} placeholder="Example Client" /></label><label>Unique prefix<input value={clientPrefix} onChange={e => setClientPrefix(e.target.value.toUpperCase())} required maxLength={30} placeholder="EXAMPLE" /></label><Button disabled={busy}>Create client</Button></form></details>
             </section>
 
             <div className="two-col">
@@ -351,15 +314,14 @@ export default function App() {
               <form onSubmit={createUser} className="user-create-grid">
                 <label>Username<input value={newUsername} onChange={e => { setNewUsername(e.target.value); setError(""); }} maxLength={100} required /></label>
                 <label>Email<input type="email" value={newEmail} onChange={e => { setNewEmail(e.target.value); setError(""); }} maxLength={255} required /></label>
-                <label>Role<select value={newRole} onChange={e => { setNewRole(e.target.value); setError(""); }}><option value="VIEWER">Viewer</option><option value="REVIEWER">Reviewer</option><option value="ADMIN">Admin</option><option value="CLIENT">Client</option></select></label>
-                {newRole === "CLIENT" && <label>Assigned client<select value={newUserClientId} onChange={e => { setNewUserClientId(e.target.value); setError(""); }} required><option value="">Choose a client</option>{clients.map(client => <option key={client.client_id} value={client.client_id}>{client.client_name}</option>)}</select></label>}
+                <label>Role<select value={newRole} onChange={e => { setNewRole(e.target.value); setError(""); }}><option value="VIEWER">Viewer</option><option value="REVIEWER">Reviewer</option><option value="ADMIN">Admin</option></select></label>
                 <label>Temporary password<input type="password" autoComplete="new-password" minLength={12} maxLength={128} value={newPassword} onChange={e => { setNewPassword(e.target.value); setError(""); }} required /></label>
-                <div className="modal-actions"><Button type="button" variant="subtle" disabled={busy} onClick={() => setUserModalOpen(false)}>Cancel</Button><Button disabled={busy || newPassword.length < 12 || (newRole === "CLIENT" && !newUserClientId)}>{busy ? "Creating" : "Create user"}</Button></div>
+                <div className="modal-actions"><Button type="button" variant="subtle" disabled={busy} onClick={() => setUserModalOpen(false)}>Cancel</Button><Button disabled={busy || newPassword.length < 12}>{busy ? "Creating" : "Create user"}</Button></div>
               </form>
-              <p className="tiny muted">Choose a username not already in use. Use a unique password of at least 12 characters. Client accounts can access only their assigned client; share the upload link and credentials securely.</p>
+              <p className="tiny muted">Choose a username not already in use. Use a unique password of at least 12 characters and share it securely with the user.</p>
             </section></div>}
             <section className="panel files-panel"><div className="panel-heading"><div><h2>Users</h2><p>Administrator access is limited to this page and its API endpoints.</p></div><span className="count-pill">{users.length} accounts</span></div>
-              {users.length === 0 ? <div className="empty-state"><strong>No users found</strong></div> : <div className="table-scroll"><table><thead><tr><th>USER</th><th>EMAIL</th><th>ROLE</th><th>CLIENT</th><th>UPLOAD LINK</th><th>STATUS</th><th>CREATED</th><th>ACTIONS</th></tr></thead><tbody>{users.map(u => { const isClientUser = u.roles?.includes("CLIENT"); const selectedRole = u.roles?.includes("ADMIN") ? "ADMIN" : u.roles?.includes("REVIEWER") ? "REVIEWER" : "VIEWER"; const assignedClient = clients.find(client => client.client_id === u.client_id); const uploadLink = u.client_id ? getClientUploadLink(u.client_id) : ""; return <tr key={u.id}><td><strong>{u.username}</strong></td><td>{u.email}</td><td>{isClientUser ? "Client" : <select aria-label={`Role for ${u.username}`} value={selectedRole} disabled={busy || u.id === user?.id} onChange={event => changeUserRole(u, event.target.value)}><option value="VIEWER">Viewer</option><option value="REVIEWER">Reviewer</option><option value="ADMIN">Admin</option></select>}</td><td>{assignedClient?.client_name || (u.client_id ? u.client_id.slice(0, 8) : "—")}</td><td>{uploadLink ? <div className="row-actions"><a className="text-link" href={uploadLink} target="_blank" rel="noreferrer">Open</a><Button variant="small" onClick={() => copyClientUploadLink(u.client_id)}>Copy link</Button></div> : "—"}</td><td>{u.is_active ? <span className="active-label">Active</span> : <Button variant="small" disabled={busy || u.id === user?.id} onClick={() => activateUser(u)}>Inactive - Activate</Button>}</td><td>{new Date(u.created_at).toLocaleString()}</td><td><div className="row-actions">{u.id === user?.id ? <span>Current account</span> : <><Button variant="small danger" disabled={busy || !u.is_active} onClick={() => removeUser(u)}>Deactivate</Button><Button variant="small danger" disabled={busy} onClick={() => permanentlyDeleteUser(u)}>Delete permanently</Button></>}</div></td></tr>; })}</tbody></table></div>}
+              {users.length === 0 ? <div className="empty-state"><strong>No users found</strong></div> : <div className="table-scroll"><table><thead><tr><th>USER</th><th>EMAIL</th><th>ROLE</th><th>STATUS</th><th>CREATED</th><th>ACTIONS</th></tr></thead><tbody>{users.map(u => { const selectedRole = u.roles?.includes("ADMIN") ? "ADMIN" : u.roles?.includes("REVIEWER") ? "REVIEWER" : "VIEWER"; return <tr key={u.id}><td><strong>{u.username}</strong></td><td>{u.email}</td><td><select aria-label={`Role for ${u.username}`} value={selectedRole} disabled={busy || u.id === user?.id} onChange={event => changeUserRole(u, event.target.value)}><option value="VIEWER">Viewer</option><option value="REVIEWER">Reviewer</option><option value="ADMIN">Admin</option></select></td><td>{u.is_active ? <span className="active-label">Active</span> : <Button variant="small" disabled={busy || u.id === user?.id} onClick={() => activateUser(u)}>Inactive - Activate</Button>}</td><td>{new Date(u.created_at).toLocaleString()}</td><td><div className="row-actions">{u.id === user?.id ? <span>Current account</span> : <><Button variant="small danger" disabled={busy || !u.is_active} onClick={() => removeUser(u)}>Deactivate</Button><Button variant="small danger" disabled={busy} onClick={() => permanentlyDeleteUser(u)}>Delete permanently</Button></>}</div></td></tr>; })}</tbody></table></div>}
             </section>
           </>}
           <footer className="footer">Client File Validation <span></span> Private file storage</footer>

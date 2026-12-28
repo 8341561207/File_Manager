@@ -21,12 +21,7 @@ router = APIRouter(prefix="/auth", tags=["authentication"])
 
 @router.get("/me", response_model=CurrentUserResponse)
 async def current_user(user: User = Depends(get_current_user)):
-    return CurrentUserResponse(
-        id=user.id,
-        username=user.username,
-        email=user.email,
-        client_id=user.client_id,
-    )
+    return CurrentUserResponse(id=user.id, username=user.username, email=user.email)
 
 
 @router.post("/login", response_model=LoginResponse)
@@ -65,6 +60,5 @@ async def login(
             id=user.id,
             username=user.username,
             email=user.email,
-            client_id=user.client_id,
         ),
     )

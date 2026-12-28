@@ -7,7 +7,6 @@ def test_backend_routes_are_registered_and_documented():
         "/auth/login",
         "/auth/me",
         "/clients",
-        "/clients/mine",
         "/files",
         "/files/{file_id}/versions",
         "/files/{file_id}/download",

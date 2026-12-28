@@ -41,11 +41,6 @@
   permanently remove an account. Permanent removal cascades role links and
   anonymizes reviewer/audit actor references while retaining review/audit
   history. The last active Admin cannot be deactivated, demoted, or deleted.
-- Admins can create `CLIENT` accounts assigned to one active client. These
-  accounts can access only that client's files; the user directory provides a
-  client-specific upload link that preselects the client after sign-in. Sharing
-  outside the local network requires a publicly reachable HTTPS deployment,
-  and the client's login credentials must be shared separately.
 - Registered APIs cover clients, file upload/list/metadata/history/download,
   current standard and standard download/activation, validation runs/results,
   review decisions/activation retries, and Admin audit reads.

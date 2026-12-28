@@ -21,12 +21,10 @@ DATABASE_URL = "postgresql+psycopg://user:password@localhost/test_db"
 
 @pytest.mark.asyncio
 async def test_login_awaits_async_user_query(monkeypatch):
-    client_id = uuid.uuid4()
     user = SimpleNamespace(
         id=uuid.uuid4(),
         username="reviewer",
         email="reviewer@example.test",
-        client_id=client_id,
         password_hash="hashed",
         is_active=True,
     )
@@ -42,7 +40,6 @@ async def test_login_awaits_async_user_query(monkeypatch):
 
     db.scalar.assert_awaited_once()
     assert response.access_token == "token"
-    assert response.user.client_id == client_id
 
 
 @pytest.mark.asyncio
@@ -51,7 +48,6 @@ async def test_login_normalizes_email_before_lookup(monkeypatch):
         id=uuid.uuid4(),
         username="reviewer",
         email="reviewer@example.test",
-        client_id=None,
         password_hash="hashed",
         is_active=True,
     )
