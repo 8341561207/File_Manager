@@ -136,10 +136,9 @@ async def list_all_client_files_for_admin(
     db: AsyncSession = Depends(get_db),
     _admin=Depends(require_permission("files:read_metadata_all")),
 ):
-    """List pending and historical file metadata for administrator cleanup."""
+    """List pending, historical, and deleted file metadata for administrator cleanup."""
     rows = (await db.scalars(select(File).where(
         File.client_id == client_id,
-        File.file_status != "DELETED",
     ).order_by(File.created_at.desc()))).all()
     return [_metadata(row) for row in rows]
 
@@ -214,9 +213,6 @@ async def delete_client_file(
     ).with_for_update())
     if row is None:
         raise HTTPException(status_code=404, detail="File was not found for this client.")
-    if row.file_status == "DELETED":
-        return Response(status_code=status.HTTP_204_NO_CONTENT)
-
     blocked_review = await db.scalar(select(Review.review_id).where(
         Review.file_id == file_id,
         Review.status.in_((
@@ -235,6 +231,9 @@ async def delete_client_file(
         await asyncio.to_thread(get_storage().delete, row.storage_key)
     except StorageError as exc:
         raise HTTPException(status_code=503, detail="Stored file could not be deleted. Try again.") from exc
+
+    if row.file_status == "DELETED":
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     logical_version = await db.scalar(select(LogicalFileVersion).where(
         LogicalFileVersion.file_id == file_id,

@@ -203,12 +203,18 @@ export default function App() {
   }
 
   async function deleteFile(file) {
-    const confirmed = window.confirm(`Delete ${file.filename} from B2 and remove its extracted rows? The database metadata and audit history will remain.`);
+    const alreadyDeleted = file.file_status === "DELETED";
+    const confirmation = alreadyDeleted
+      ? `Permanently purge any remaining stored versions of ${file.filename}?`
+      : `Delete ${file.filename} from storage and remove its extracted rows? The database metadata and audit history will remain.`;
+    const confirmed = window.confirm(confirmation);
     if (!confirmed) return;
     setBusy(true); setError("");
     try {
       await request(`/files/${file.file_id}?client_id=${encodeURIComponent(file.client_id)}`, { token, method: "DELETE" });
-      setNotice(`Deleted ${file.filename} from storage.`);
+      setNotice(alreadyDeleted
+        ? `Purged remaining stored versions of ${file.filename}.`
+        : `Deleted ${file.filename} from storage.`);
       if (result?.file_id === file.file_id) setResult(null);
       await loadFiles(file.client_id);
     } catch (err) { fail(err); }
@@ -295,7 +301,7 @@ export default function App() {
             </div>
 
             <section className="panel files-panel"><div className="panel-heading"><div><h2>Client files</h2><p>{selectedClient ? `Files saved for ${selectedClient.client_name}.` : "Choose a client to view files."}</p></div><span className="count-pill">{files.length} files</span></div>
-              {!clientId ? <div className="empty-state"><span>?</span><strong>Select a client</strong><p>Choose or create a client to get started.</p></div> : files.length === 0 ? <div className="empty-state"><span>?</span><strong>No processed files yet</strong><p>Upload partner data. Files with column changes appear in the review queue.</p></div> : <div className="table-scroll"><table><thead><tr><th>File</th><th>Status</th><th>Uploaded</th><th>Actions</th></tr></thead><tbody>{files.map(f => <tr key={f.file_id}><td><div className="file-name"><span className="file-icon">{f.file_format === "CSV" ? "CSV" : "XLS"}</span><span><strong>{f.filename}</strong><small>{f.file_id.slice(0, 8)}</small></span></div></td><td>{f.file_status}</td><td>{new Date(f.uploaded_at).toLocaleString()}</td><td><div className="row-actions">{isAdmin && <Button variant="small danger" disabled={busy} onClick={() => deleteFile(f)}>Delete</Button>}<a className="text-link" href={`${API}/files/${f.file_id}/download?client_id=${encodeURIComponent(clientId)}`} onClick={async e => { e.preventDefault(); try { const response = await fetch(`${API}/files/${f.file_id}/download?client_id=${encodeURIComponent(clientId)}`, { headers: { Authorization: `Bearer ${token}` } }); if (!response.ok) throw new Error("Download failed"); const blob = await response.blob(); const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = f.filename; link.click(); URL.revokeObjectURL(url); } catch (err) { fail(err); } }}>Download</a></div></td></tr>)}</tbody></table></div>}
+              {!clientId ? <div className="empty-state"><span>?</span><strong>Select a client</strong><p>Choose or create a client to get started.</p></div> : files.length === 0 ? <div className="empty-state"><span>?</span><strong>No processed files yet</strong><p>Upload partner data. Files with column changes appear in the review queue.</p></div> : <div className="table-scroll"><table><thead><tr><th>File</th><th>Status</th><th>Uploaded</th><th>Actions</th></tr></thead><tbody>{files.map(f => <tr key={f.file_id}><td><div className="file-name"><span className="file-icon">{f.file_format === "CSV" ? "CSV" : "XLS"}</span><span><strong>{f.filename}</strong><small>{f.file_id.slice(0, 8)}</small></span></div></td><td>{f.file_status}</td><td>{new Date(f.uploaded_at).toLocaleString()}</td><td><div className="row-actions">{isAdmin && <Button variant="small danger" disabled={busy} onClick={() => deleteFile(f)}>{f.file_status === "DELETED" ? "Purge stored versions" : "Delete"}</Button>}{f.file_status !== "DELETED" && <a className="text-link" href={`${API}/files/${f.file_id}/download?client_id=${encodeURIComponent(clientId)}`} onClick={async e => { e.preventDefault(); try { const response = await fetch(`${API}/files/${f.file_id}/download?client_id=${encodeURIComponent(clientId)}`, { headers: { Authorization: `Bearer ${token}` } }); if (!response.ok) throw new Error("Download failed"); const blob = await response.blob(); const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = f.filename; link.click(); URL.revokeObjectURL(url); } catch (err) { fail(err); } }}>Download</a>}</div></td></tr>)}</tbody></table></div>}
             </section>
           </> : tab === "reviews" ? <>
             <section className="page-heading"><div><p className="eyebrow">QUALITY CONTROL</p><h1>Review queue</h1><p className="muted">Review column changes before they are accepted and processed.</p></div><Button variant="subtle" onClick={() => loadReviews().catch(fail)}>Refresh</Button></section>

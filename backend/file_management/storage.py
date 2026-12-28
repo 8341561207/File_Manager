@@ -114,7 +114,22 @@ class B2Storage(ObjectStorage):
 
     def delete(self, key: str) -> None:
         try:
-            self.client.delete_object(Bucket=self.bucket, Key=key)
+            paginator = self.client.get_paginator("list_object_versions")
+            versions = []
+            for page in paginator.paginate(Bucket=self.bucket, Prefix=key):
+                for collection in ("Versions", "DeleteMarkers"):
+                    versions.extend(
+                        item
+                        for item in page.get(collection, [])
+                        if item.get("Key") == key
+                    )
+
+            for version in versions:
+                self.client.delete_object(
+                    Bucket=self.bucket,
+                    Key=key,
+                    VersionId=version["VersionId"],
+                )
         except Exception as exc:
             raise StorageError("Object storage deletion failed.") from exc
 

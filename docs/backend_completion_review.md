@@ -32,6 +32,11 @@
   set; shared environments require a configured key.
 - Production configuration requires B2. Local storage remains available for
   development and tests.
+- B2 object keys are internal client/file UUIDs; display names are kept in
+  PostgreSQL metadata. File deletion removes all B2 versions and hide markers
+  for the selected key, so the B2 application key needs list-files and
+  delete-files permissions. Administrators can retry cleanup for files already
+  marked `DELETED` from the Files page.
 - Admin user management can reactivate accounts, replace a user's role, and
   permanently remove an account. Permanent removal cascades role links and
   anonymizes reviewer/audit actor references while retaining review/audit
