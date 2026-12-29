@@ -23,6 +23,15 @@ function Button({ children, variant = "primary", ...props }) {
   return <button className={`button ${variant}`} {...props}>{children}</button>;
 }
 
+function HighlightedSummary({ text }) {
+  return text.split(/(\*\*[^*]+\*\*)/g).map((part, index) => {
+    if (part.startsWith("**") && part.endsWith("**")) {
+      return <mark className="schema-summary-highlight" key={index}>{part.slice(2, -2)}</mark>;
+    }
+    return part;
+  });
+}
+
 export default function App() {
   const [token, setToken] = useState(() => sessionStorage.getItem("access_token") || "");
   const [user, setUser] = useState(() => JSON.parse(sessionStorage.getItem("user") || "null"));
@@ -306,7 +315,10 @@ export default function App() {
           </> : tab === "reviews" ? <>
             <section className="page-heading"><div><p className="eyebrow">QUALITY CONTROL</p><h1>Review queue</h1><p className="muted">Review column changes before they are accepted and processed.</p></div><Button variant="subtle" onClick={() => loadReviews().catch(fail)}>Refresh</Button></section>
             <section className="panel files-panel"><div className="panel-heading"><div><h2>Column changes to review</h2><p>Accept changes to update this client’s schema and process the file, or reject to leave it unprocessed.</p></div><span className="count-pill">{reviews.length} items</span></div>
-              {reviews.length === 0 ? <div className="empty-state"><span>?</span><strong>No column changes to review</strong><p>New files with an accepted structure are processed automatically.</p></div> : <div className="review-list">{reviews.map(r => <article className="review-card" key={r.review_id}><div className="review-icon">?</div><div className="review-info"><div className="review-title"><strong>{r.filename || `File ${r.file_id.slice(0, 8)}`}</strong><span className={`status-tag ${r.review_status.toLowerCase()}`}>{r.review_status.replaceAll("_", " ")}</span></div><p>Client <code>{r.client_id.slice(0, 8)}</code></p><div className="review-changes">{r.issues.map(issue => <div className="review-change" key={issue.issue_id}><strong>{issue.issue_type.replaceAll("_", " ")}</strong><p>{issue.explanation}</p></div>)}</div><small>Uploaded {new Date(r.created_at).toLocaleString()}</small></div>{r.review_status === "PENDING_REVIEW" && <div className="review-actions"><Button variant="reject" disabled={busy} onClick={() => decide(r, "REJECTED")}>Reject file</Button><Button disabled={busy} onClick={() => decide(r, "APPROVED")}>Accept changes & process</Button></div>}</article>)}</div>}
+              {reviews.length === 0 ? <div className="empty-state"><span>?</span><strong>No column changes to review</strong><p>New files with an accepted structure are processed automatically.</p></div> : <div className="review-list">{reviews.map(r => {
+                const summary = r.issues.find(issue => issue.issue_type === "SCHEMA_CHANGE_SUMMARY");
+                return <article className="review-card" key={r.review_id}><div className="review-icon">?</div><div className="review-info"><div className="review-title"><strong>{r.filename || `File ${r.file_id.slice(0, 8)}`}</strong><span className={`status-tag ${r.review_status.toLowerCase()}`}>{r.review_status.replaceAll("_", " ")}</span></div><p>Client <code>{r.client_id.slice(0, 8)}</code></p>{summary ? <p className="schema-change-summary"><HighlightedSummary text={summary.explanation} /></p> : <div className="review-changes">{r.issues.map(issue => <div className="review-change" key={issue.issue_id}><strong>{issue.issue_type.replaceAll("_", " ")}</strong><p>{issue.explanation}</p></div>)}</div>}<small>Uploaded {new Date(r.created_at).toLocaleString()}</small></div>{r.review_status === "PENDING_REVIEW" && <div className="review-actions"><Button variant="reject" disabled={busy} onClick={() => decide(r, "REJECTED")}>Reject file</Button><Button disabled={busy} onClick={() => decide(r, "APPROVED")}>Accept changes & process</Button></div>}</article>;
+              })}</div>}
             </section>
           </> : <>
             <section className="page-heading"><div><p className="eyebrow">ADMINISTRATION</p><h1>User management</h1><p className="muted">Manage account status and roles, and create users.</p></div><div className="row-actions"><Button onClick={() => { setError(""); setUserModalOpen(true); }}>Add user</Button><Button variant="subtle" onClick={() => loadUsers().catch(fail)}>Refresh</Button></div></section>

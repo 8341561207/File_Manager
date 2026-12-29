@@ -10,6 +10,7 @@ from backend.validation.schema_builder import (
     build_file_schema,
     infer_data_type,
 )
+from backend.validation.extractor import AmbiguousFileExtractionError
 from backend.validation import schema_builder
 from backend.validation.schemas import FileSchema
 
@@ -149,6 +150,20 @@ async def test_empty_values_are_ignored_during_inference():
 async def test_invalid_extracted_data_is_rejected():
     with pytest.raises(ValueError, match="must contain a columns list"):
         await build_file_schema({}, "ABC")
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_extraction_cannot_be_used_to_build_a_schema():
+    with pytest.raises(AmbiguousFileExtractionError):
+        await build_file_schema(
+            {
+                "extraction_status": "ambiguous",
+                "diagnostics": {"candidates": []},
+                "columns": [],
+                "records": [],
+            },
+            "ABC",
+        )
 
 
 @pytest.mark.asyncio

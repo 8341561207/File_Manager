@@ -37,6 +37,7 @@ from backend.file_management.retrieval import get_file, list_files
 from backend.file_management.upload import upload_file
 from backend.file_management.versioning import get_file_version
 from backend.file_management.ingestion_workflow import process_partner_upload
+from backend.validation.extractor import AmbiguousFileExtractionError
 
 
 router = APIRouter(prefix="/files", tags=["files"])
@@ -98,6 +99,14 @@ async def upload_client_file(
             file_id=outcome.file.file_id,
             uploaded_by=user.id,
         )
+    except AmbiguousFileExtractionError as exc:
+        await db.rollback()
+        detail = exc.as_detail()
+        detail["file_id"] = str(outcome.file.file_id)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=detail,
+        ) from exc
     except Exception as exc:
         await db.rollback()
         row = await db.get(File, outcome.file.file_id)

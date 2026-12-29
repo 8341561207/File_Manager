@@ -7,6 +7,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from backend.validation.extractor import require_unambiguous_extraction
 from backend.validation.schemas import (
     ColumnDefinition,
     FileSchema,
@@ -119,13 +120,6 @@ def _infer_majority_type_sync(
     return majority_types[0]
 
 
-async def _infer_majority_type(
-    values: list[Any],
-) -> NormalizedDataType:
-    """Infer a column's majority type off the event loop."""
-    return await asyncio.to_thread(_infer_majority_type_sync, values)
-
-
 def _build_schema(
     extracted_data: dict,
     client_prefix: str,
@@ -159,6 +153,7 @@ def _build_file_schema_sync(
     if not isinstance(extracted_data, dict):
         raise ValueError("Extracted data must be a dictionary.")
 
+    require_unambiguous_extraction(extracted_data)
     columns = extracted_data.get("columns")
     records = extracted_data.get("records")
 
