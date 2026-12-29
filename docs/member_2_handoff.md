@@ -3,10 +3,23 @@
 Owns `backend/validation/`:
 - CSV/XLSX extraction and generic schema inference.
 - Deterministic structural comparison.
-- Similarity candidate filtering and optional LLM semantic suggestions.
+- Similarity candidate filtering for the separate validation API.
+- LLM semantic comparison and brief summaries for ingestion schema changes.
 - Pydantic validation of all model output.
 
-Use deterministic Python logic for facts. The LLM may only suggest semantic equivalence for eligible candidate pairs with matching normalized data types; it must never approve/reject, rename columns or change standards. If LLM calls fail, retain deterministic results.
+The ingestion LLM receives only column names, inferred data types, and
+positions. It may identify differently named columns as semantically related,
+including across data types; deterministic code reports type changes and
+derives missing/additional columns only when semantic analysis succeeded. The
+LLM never receives records, approves/rejects uploads, renames columns, or
+changes standards.
+
+Upload ingestion invokes semantic analysis when structural comparison finds
+schema differences. A validated LLM summary is shown in the review queue with
+column names highlighted; detailed findings remain stored for audit. If LLM
+analysis is unavailable, the upload still enters review, but differently named
+columns are not labeled missing/additional until an operator verifies them.
+Human approval remains required.
 
 Input: Member 1's shared `FileContext` and authorized file retrieval/current-standard schema service.
 Output: shared `ValidationResult` from `backend/contracts/validation_contracts.py`, preserving client/file/standard-version IDs for Member 3.
