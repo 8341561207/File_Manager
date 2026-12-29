@@ -21,7 +21,10 @@ from backend.file_management.versioning import activate_approved_file_version, r
 from backend.audit.audit_service import record_audit_event
 from backend.file_management.records import persist_records
 from backend.file_management.retrieval import get_file
-from backend.validation.extractor import extract_file_data
+from backend.validation.extractor import (
+    extract_file_data,
+    require_unambiguous_extraction,
+)
 import asyncio
 from backend.validation.schemas import FileSchema
 
@@ -191,7 +194,12 @@ async def activate_review(db: AsyncSession, review_id, *, activated_by) -> Revie
         uploaded = await get_file(db, review.file_id, review.client_id)
         try:
             content = await asyncio.to_thread(uploaded.content.read)
-            extracted = await extract_file_data(content, uploaded.file_format)
+            extracted = await extract_file_data(
+                content,
+                uploaded.file_format,
+                filename=uploaded.filename,
+            )
+            require_unambiguous_extraction(extracted)
         finally:
             await asyncio.to_thread(uploaded.content.close)
         file_schema = FileSchema.model_validate(review.proposed_schema)

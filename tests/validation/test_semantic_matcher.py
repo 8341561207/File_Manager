@@ -7,9 +7,12 @@ from backend.validation.schemas import (
     ColumnDefinition,
     ColumnMatchResponse,
     FileSchema,
+    IngestionSchemaAnalysis,
+    SchemaColumnMatch,
 )
 from backend.validation.semantic_matcher import (
     _find_candidate_pairs,
+    analyze_ingestion_schema,
     suggest_semantic_matches,
 )
 
@@ -251,3 +254,78 @@ async def test_candidate_filtering_runs_in_worker_thread(monkeypatch):
 
     assert result.status == "completed"
     assert candidate_thread_ids[0] != loop_thread_id
+
+
+@pytest.mark.asyncio
+async def test_ingestion_analysis_receives_only_column_metadata_and_accepts_type_change():
+    previous = make_schema("ABC", [("Customer", "string")])
+    uploaded = make_schema("ABC", [("Client", "integer")])
+    response = IngestionSchemaAnalysis(
+        semantic_matches=[
+            SchemaColumnMatch(previous_column="Customer", uploaded_column="Client")
+        ],
+        summary=(
+            "Data type changed for **Customer** and **Client** from string to integer."
+        ),
+    )
+    structured_llm = MagicMock()
+    structured_llm.ainvoke = AsyncMock(return_value=response)
+    mock_llm = MagicMock()
+    mock_llm.with_structured_output.return_value = structured_llm
+
+    result = await analyze_ingestion_schema(previous, uploaded, llm=mock_llm)
+
+    assert result.semantic_matches == response.semantic_matches
+    prompt = structured_llm.ainvoke.await_args.args[0]
+    metadata = prompt.split("Metadata:\n", 1)[1].rstrip()
+    assert metadata == (
+        '{"previous_columns": [{"name": "Customer", "data_type": "string", '
+        '"position": 0}], "uploaded_columns": [{"name": "Client", '
+        '"data_type": "integer", "position": 0}]}'
+    )
+    assert "records" not in metadata.casefold()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "matches",
+    [
+        [SchemaColumnMatch(previous_column="Missing", uploaded_column="Client")],
+        [
+            SchemaColumnMatch(previous_column="Customer", uploaded_column="Client"),
+            SchemaColumnMatch(previous_column="Customer", uploaded_column="Account"),
+        ],
+        [SchemaColumnMatch(previous_column="Customer", uploaded_column="Customer")],
+    ],
+)
+async def test_ingestion_analysis_rejects_invalid_or_ambiguous_matches(matches):
+    previous = make_schema("ABC", [("Customer", "string")])
+    uploaded = make_schema("ABC", [("Client", "string"), ("Account", "string")])
+    structured_llm = MagicMock()
+    structured_llm.ainvoke = AsyncMock(return_value=IngestionSchemaAnalysis(
+        semantic_matches=matches,
+        summary="No column changes were found.",
+    ))
+    mock_llm = MagicMock()
+    mock_llm.with_structured_output.return_value = structured_llm
+
+    with pytest.raises(ValueError):
+        await analyze_ingestion_schema(previous, uploaded, llm=mock_llm)
+
+
+@pytest.mark.asyncio
+async def test_ingestion_analysis_rejects_reusing_an_exact_name_match():
+    previous = make_schema("ABC", [("Customer", "string"), ("Legacy", "string")])
+    uploaded = make_schema("ABC", [("Customer", "string"), ("Client", "string")])
+    structured_llm = MagicMock()
+    structured_llm.ainvoke = AsyncMock(return_value=IngestionSchemaAnalysis(
+        semantic_matches=[
+            SchemaColumnMatch(previous_column="Customer", uploaded_column="Client")
+        ],
+        summary="No column changes were found.",
+    ))
+    mock_llm = MagicMock()
+    mock_llm.with_structured_output.return_value = structured_llm
+
+    with pytest.raises(ValueError, match="reuse exact-name"):
+        await analyze_ingestion_schema(previous, uploaded, llm=mock_llm)
