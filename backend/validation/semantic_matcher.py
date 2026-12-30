@@ -6,15 +6,25 @@ the eligible column names are semantically equivalent.
 """
 
 import asyncio
+import json
 import os
+import re
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from typing import Literal
+from uuid import uuid4
 
 from dotenv import load_dotenv
 from langchain_groq import ChatGroq
 
-from backend.validation.schemas import ColumnMatchResponse, FileSchema
+from backend.contracts.common import ConfidenceLevel
+from backend.contracts.validation_contracts import ValidationIssue
+from backend.validation.schemas import (
+    ColumnMatchResponse,
+    FileSchema,
+    IngestionSchemaAnalysis,
+    SchemaColumnMatch,
+)
 
 
 load_dotenv()
@@ -27,6 +37,43 @@ class SemanticMatchResult:
     status: Literal["completed", "partial", "unavailable"]
     suggestions: list[ColumnMatchResponse] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+
+
+def semantic_result_to_issues(result: SemanticMatchResult) -> list[ValidationIssue]:
+    """Convert suggestions and matcher failures into reviewable findings."""
+    issues = [
+        ValidationIssue(
+            issue_id=uuid4(),
+            issue_type="SEMANTIC_MATCH_SUGGESTION",
+            expected_column=suggestion.standard_column,
+            actual_column=suggestion.uploaded_column,
+            semantic_suggestion=(
+                suggestion.uploaded_column if suggestion.is_equivalent else None
+            ),
+            confidence=ConfidenceLevel(suggestion.confidence),
+            explanation=(
+                f"Suggested equivalence: {suggestion.is_equivalent}. "
+                f"{suggestion.explanation}"
+            ),
+            requires_review=True,
+        )
+        for suggestion in result.suggestions
+    ]
+
+    error_count = len(result.errors)
+    if result.status != "completed" and not error_count:
+        error_count = 1
+
+    issues.extend(
+        ValidationIssue(
+            issue_id=uuid4(),
+            issue_type="SEMANTIC_MATCHER_ERROR",
+            explanation="Semantic matching could not evaluate a candidate column pair.",
+            requires_review=True,
+        )
+        for _ in range(error_count)
+    )
+    return issues
 
 
 def create_llm() -> ChatGroq:
@@ -46,10 +93,166 @@ def create_llm() -> ChatGroq:
     )
 
 
+_DUPLICATE_SUFFIX_RE = re.compile(r"^(.+?)\s+\[([2-9]|\d{2,})\]$")
+
+
 def _normalize_name(name: str) -> str:
     """Normalize a column name for comparison."""
 
     return name.strip().casefold()
+
+
+def _duplicate_base_key(name: str) -> str:
+    """Return the normalized base header name for disambiguated duplicates."""
+
+    normalized = _normalize_name(name)
+    match = _DUPLICATE_SUFFIX_RE.fullmatch(normalized)
+    return match.group(1).strip() if match else normalized
+
+
+def _ingestion_analysis_prompt(
+    previous_schema: FileSchema,
+    uploaded_schema: FileSchema,
+) -> str:
+    """Build a prompt containing column metadata only, never record values."""
+    metadata = {
+        "previous_columns": [
+            {
+                "name": column.name,
+                "data_type": column.data_type,
+                "position": column.position,
+            }
+            for column in previous_schema.columns
+        ],
+        "uploaded_columns": [
+            {
+                "name": column.name,
+                "data_type": column.data_type,
+                "position": column.position,
+            }
+            for column in uploaded_schema.columns
+        ],
+    }
+    return f"""
+Compare the previous and uploaded column metadata below.
+This is the complete input: it contains column names, inferred data types,
+and positions only. No row records or cell values are available or allowed.
+
+Return:
+1. semantic_matches: pairs of differently named columns that represent the
+   same underlying information. A pair may have different data types; the
+   application will report that as a data-type change. Do not pair columns
+   that already have identical names between previous_columns and
+   uploaded_columns (for example, never return Customer_ID -> Customer_ID),
+   and do not match a column based only on spelling. If there are no
+   differing-name semantic matches, return an empty list []. If the schemas
+   include disambiguated duplicate headers (such as **Name** and **Name [2]**),
+   match all duplicate occurrences belonging to the same column rather than
+   leaving one unmatched.
+2. summary: one brief paragraph. State every unmatched previous column as
+   "Missing column - **name**". State every unmatched uploaded column as
+   "There is one additional column - **name**".    State a type difference as "Data type changed for **column** from
+   old_type to new_type". If differently named semantic matches have different
+   types, identify both names and the type change, without calling either
+   column missing or additional. For same-type semantic matches, say
+   "**old name** is semantically equivalent to **new name**". Never state that
+   two identically named columns are "semantically equivalent" to each other.
+   Bold all column names/findings with Markdown **...**. Do not invent columns
+   or row facts. If only the order changed, mention that; if there are no
+   reportable changes, state that no column changes were found.
+
+    Respond using only the structured fields (`semantic_matches` and `summary`); do not write prose or chain-of-thought outside the structured output.
+
+Metadata:
+{json.dumps(metadata, ensure_ascii=False)}
+"""
+
+
+async def analyze_ingestion_schema(
+    previous_schema: FileSchema,
+    uploaded_schema: FileSchema,
+    llm=None,
+) -> IngestionSchemaAnalysis:
+    """Ask the LLM to identify semantic column pairs from schema metadata."""
+    if (
+        _normalize_name(previous_schema.client_prefix)
+        != _normalize_name(uploaded_schema.client_prefix)
+    ):
+        raise ValueError("Cannot compare schemas belonging to different clients.")
+
+    if llm is None:
+        llm = create_llm()
+    structured_llm = llm.with_structured_output(IngestionSchemaAnalysis)
+    prompt = _ingestion_analysis_prompt(previous_schema, uploaded_schema)
+    try:
+        response = await structured_llm.ainvoke(prompt)
+    except Exception as exc:
+        if "output_parse_failed" not in str(exc):
+            raise
+        response = await structured_llm.ainvoke(prompt)
+    analysis = (
+        response
+        if isinstance(response, IngestionSchemaAnalysis)
+        else IngestionSchemaAnalysis.model_validate(response)
+    )
+
+    previous_columns = {
+        _normalize_name(column.name): column.name
+        for column in previous_schema.columns
+    }
+    uploaded_columns = {
+        _normalize_name(column.name): column.name
+        for column in uploaded_schema.columns
+    }
+    def _duplicate_bases(columns_map: dict[str, str]) -> set[str]:
+        return {
+            base
+            for base in {_duplicate_base_key(name) for name in columns_map}
+            if base in columns_map
+            and any(
+                name != base and _duplicate_base_key(name) == base
+                for name in columns_map
+            )
+        }
+
+    previous_duplicate_bases = _duplicate_bases(previous_columns)
+    duplicate_bases = _duplicate_bases(uploaded_columns)
+    matched_previous: dict[str, str] = {}
+    matched_uploaded: dict[str, str] = {}
+    exact_matches = set(previous_columns) & set(uploaded_columns)
+    normalized_matches = []
+    for pair in analysis.semantic_matches:
+        previous_name = _normalize_name(pair.previous_column)
+        uploaded_name = _normalize_name(pair.uploaded_column)
+        if previous_name not in previous_columns or uploaded_name not in uploaded_columns:
+            raise ValueError("LLM returned a column name outside the supplied schemas.")
+        if previous_name == uploaded_name:
+            raise ValueError("Exact-name columns must not be returned as semantic matches.")
+        if previous_name in exact_matches or uploaded_name in exact_matches:
+            raise ValueError("Semantic matches must not reuse exact-name columns.")
+        previous_base = _duplicate_base_key(previous_name)
+        uploaded_base = _duplicate_base_key(uploaded_name)
+        prior_previous_base = matched_uploaded.get(uploaded_name)
+        if prior_previous_base is not None and not (
+            previous_base in previous_duplicate_bases and previous_base == prior_previous_base
+        ):
+            raise ValueError("LLM returned ambiguous semantic column matches.")
+        prior_uploaded_base = matched_previous.get(previous_name)
+        if prior_uploaded_base is not None and not (
+            uploaded_base in duplicate_bases and uploaded_base == prior_uploaded_base
+        ):
+            raise ValueError("LLM returned ambiguous semantic column matches.")
+        matched_previous.setdefault(previous_name, uploaded_base)
+        matched_uploaded.setdefault(uploaded_name, previous_base)
+        normalized_matches.append(
+            SchemaColumnMatch(
+                previous_column=previous_columns[previous_name],
+                uploaded_column=uploaded_columns[uploaded_name],
+            )
+        )
+
+    analysis.semantic_matches = normalized_matches
+    return analysis
 
 
 def _similarity(first: str, second: str) -> float:
@@ -87,13 +290,21 @@ def _find_candidate_pairs(
             "Cannot compare schemas belonging to different clients."
         )
 
+    standard_names = {_normalize_name(column.name) for column in standard_schema.columns}
+    uploaded_names = {_normalize_name(column.name) for column in uploaded_schema.columns}
+    exact_matches = standard_names & uploaded_names
+
     candidates = []
 
     for standard_column in standard_schema.columns:
-        for uploaded_column in uploaded_schema.columns:
+        standard_name = _normalize_name(standard_column.name)
+        if standard_name in exact_matches:
+            continue
 
-            standard_name = _normalize_name(standard_column.name)
+        for uploaded_column in uploaded_schema.columns:
             uploaded_name = _normalize_name(uploaded_column.name)
+            if uploaded_name in exact_matches:
+                continue
 
             # Exact names do not need semantic matching.
             if standard_name == uploaded_name:

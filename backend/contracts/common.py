@@ -19,10 +19,12 @@ class FileType(StrEnum):
 class FileStatus(StrEnum):
     UPLOADED = "UPLOADED"
     PROCESSING = "PROCESSING"
+    PROCESSED = "PROCESSED"
     PENDING_REVIEW = "PENDING_REVIEW"
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
     FAILED = "FAILED"
+    DELETED = "DELETED"
 
 
 class ValidationStatus(StrEnum):
@@ -33,6 +35,22 @@ class ValidationStatus(StrEnum):
 
 class ReviewDecisionType(StrEnum):
     APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+
+
+class ReviewStatus(StrEnum):
+    PENDING_REVIEW = "PENDING_REVIEW"
+    APPROVED_PENDING_ACTIVATION = "APPROVED_PENDING_ACTIVATION"
+    ACTIVATED = "ACTIVATED"
+    REJECTED = "REJECTED"
+    ACTIVATION_FAILED = "ACTIVATION_FAILED"
+    STALE_CONFLICT = "STALE_CONFLICT"
+
+
+class FileVersionStatus(StrEnum):
+    PENDING = "PENDING"
+    ACTIVE = "ACTIVE"
+    SUPERSEDED = "SUPERSEDED"
     REJECTED = "REJECTED"
 
 

@@ -1,23 +1,20 @@
 """Opt-in integration tests for validation persistence.
 
 These tests require a separately provisioned PostgreSQL database configured
-with TEST_DATABASE_URL and already migrated through 20261224_0003. They never
+with TEST_DATABASE_URL and already migrated through 20261224_0004. They never
 fall back to the application DATABASE_URL.
 """
 
-import os
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.contracts.common import ValidationStatus
 from backend.contracts.validation_contracts import ValidationIssue, ValidationResult
-from backend.core.config import settings
 from backend.database.models.clients import Client
 from backend.database.models.files import File
 from backend.database.models.standard_file_versions import StandardFileVersion
@@ -27,23 +24,12 @@ from backend.validation.service import persist_validation_result
 
 
 @pytest.fixture
-async def validation_db():
-    test_url = os.environ.get("TEST_DATABASE_URL")
-    if not test_url:
-        pytest.skip("Set TEST_DATABASE_URL to a separate database migrated through 20261224_0003.")
-
-    test_target = make_url(test_url)
-    app_target = make_url(settings.database_url)
-    if test_target.host == app_target.host and test_target.database == app_target.database:
-        pytest.fail("TEST_DATABASE_URL resolves to the application database; refusing to write test rows.")
-
-    engine = create_async_engine(test_url, pool_pre_ping=True)
-    async with engine.connect() as connection:
+async def validation_db(test_engine):
+    async with test_engine.connect() as connection:
         revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
         await connection.rollback()
-        if revision != "20261224_0003":
-            await engine.dispose()
-            pytest.fail("The isolated TEST_DATABASE_URL database must be at revision 20261224_0003.")
+        if revision != "20261224_0004":
+            pytest.fail("The isolated TEST_DATABASE_URL database must be at revision 20261224_0004.")
 
         outer_transaction = await connection.begin()
         db = AsyncSession(
@@ -92,7 +78,6 @@ async def validation_db():
             await db.close()
             if outer_transaction.is_active:
                 await outer_transaction.rollback()
-    await engine.dispose()
 
 
 def _result(client_id, file_id, standard_version_id, status, issues=(), run_id=None):

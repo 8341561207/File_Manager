@@ -31,6 +31,7 @@ from backend.validation.semantic_matcher import SemanticMatchResult
 
 def _db():
     db = Mock()
+    db.scalar = AsyncMock(return_value=None)
     db.flush = AsyncMock()
     db.commit = AsyncMock()
     db.rollback = AsyncMock()
@@ -99,7 +100,7 @@ def _configure_pipeline(monkeypatch, *, structural_issues, semantic_result):
     monkeypatch.setattr(service, "get_file", AsyncMock(return_value=submission))
     monkeypatch.setattr(service, "get_standard_file", standard_retrieval)
 
-    async def extract(data, file_format):
+    async def extract(data, file_format, **_options):
         return {"source": data.decode(), "columns": [], "records": []}
 
     async def build(data, client_prefix):
@@ -256,7 +257,7 @@ async def test_operational_pipeline_error_returns_and_persists_failed_result(
         semantic_result=SemanticMatchResult(status="completed"),
     )
 
-    async def fail_extract(data, file_format):
+    async def fail_extract(data, file_format, **_options):
         raise FileExtractionError("Bad uploaded data.")
 
     monkeypatch.setattr(service, "extract_file_data", fail_extract)
@@ -276,6 +277,42 @@ async def test_operational_pipeline_error_returns_and_persists_failed_result(
     assert "0 structural finding(s)" in run.summary
     assert "1 operational error(s)" in run.summary
     db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_extraction_stops_validation_before_schema_building(
+    monkeypatch,
+):
+    client_id, file_id, _, submission, standard, _, _, semantic_match = (
+        _configure_pipeline(
+            monkeypatch,
+            structural_issues=[],
+            semantic_result=SemanticMatchResult(status="completed"),
+        )
+    )
+    monkeypatch.setattr(
+        service,
+        "extract_file_data",
+        AsyncMock(return_value={
+            "extraction_status": "ambiguous",
+            "diagnostics": {"candidates": [{"sheet_name": "Data"}]},
+            "columns": [],
+            "records": [],
+        }),
+    )
+    build_schema = AsyncMock()
+    monkeypatch.setattr(service, "build_file_schema", build_schema)
+    db = _db()
+
+    result = await service.validate_file(db, file_id=file_id, client_id=client_id)
+
+    assert result.overall_status == ValidationStatus.FAILED
+    assert result.issues[0].issue_type == "EXTRACTION_AMBIGUOUS"
+    assert "Data" in result.issues[0].explanation
+    assert "1 extraction decision(s)" in db.add.call_args.args[0].summary
+    build_schema.assert_not_awaited()
+    semantic_match.assert_not_awaited()
+    assert submission.content.closed and standard.content.closed
 
 
 @pytest.mark.asyncio
@@ -513,7 +550,7 @@ async def test_persistence_adds_run_and_issue_rows():
     assert rows[0].validation_run_id == result.validation_run_id
     assert rows[0].issue_type == "ADDED_COLUMN"
     assert rows[0].explanation == issue.explanation
-    db.flush.assert_awaited_once()
+    assert db.flush.await_count == 2
     db.commit.assert_awaited_once()
 
 

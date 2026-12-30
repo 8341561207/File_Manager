@@ -1,6 +1,7 @@
 """Orchestrate file validation and persist its result."""
 
 import asyncio
+import json
 import logging
 from datetime import datetime, timezone
 from typing import Any
@@ -20,9 +21,16 @@ from backend.file_management.retrieval import (
     get_standard_file,
     get_validation_context,
 )
-from backend.validation.extractor import extract_file_data
+from backend.validation.extractor import (
+    AmbiguousFileExtractionError,
+    extract_file_data,
+    require_unambiguous_extraction,
+)
 from backend.validation.schema_builder import build_file_schema
-from backend.validation.semantic_matcher import SemanticMatchResult, suggest_semantic_matches
+from backend.validation.semantic_matcher import (
+    semantic_result_to_issues,
+    suggest_semantic_matches,
+)
 from backend.validation.structural_validator import compare_schemas
 
 
@@ -55,39 +63,6 @@ def _new_issue(
         explanation=explanation,
         requires_review=True,
     )
-
-
-def _semantic_issues(result: SemanticMatchResult) -> list[ValidationIssue]:
-    """Preserve suggestions and matcher errors without changing structural findings."""
-    issues = [
-        _new_issue(
-            "SEMANTIC_MATCH_SUGGESTION",
-            (
-                f"Suggested equivalence: {suggestion.is_equivalent}. "
-                f"{suggestion.explanation}"
-            ),
-            expected_column=suggestion.standard_column,
-            actual_column=suggestion.uploaded_column,
-            semantic_suggestion=(
-                suggestion.uploaded_column if suggestion.is_equivalent else None
-            ),
-            confidence=ConfidenceLevel(suggestion.confidence),
-        )
-        for suggestion in result.suggestions
-    ]
-
-    error_count = len(result.errors)
-    if result.status != "completed" and not error_count:
-        error_count = 1
-
-    issues.extend(
-        _new_issue(
-            "SEMANTIC_MATCHER_ERROR",
-            "Semantic matching could not evaluate a candidate column pair.",
-        )
-        for _ in range(error_count)
-    )
-    return issues
 
 
 def _result(
@@ -135,6 +110,9 @@ async def persist_validation_result(
     operational_count = sum(
         issue.issue_type == "VALIDATION_ERROR" for issue in result.issues
     )
+    extraction_count = sum(
+        issue.issue_type == "EXTRACTION_AMBIGUOUS" for issue in result.issues
+    )
     run = ValidationRun(
         validation_run_id=result.validation_run_id,
         client_id=result.client_id,
@@ -147,6 +125,7 @@ async def persist_validation_result(
             f"{result.overall_status.value}; "
             f"{structural_count} structural finding(s); "
             f"{semantic_count} semantic item(s); "
+            f"{extraction_count} extraction decision(s); "
             f"{operational_count} operational error(s)."
         ),
     )
@@ -170,9 +149,12 @@ async def persist_validation_result(
 
     try:
         db.add(run)
+        await db.flush()
         if issue_rows:
             db.add_all(issue_rows)
-        await db.flush()
+            await db.flush()
+        from backend.review.review_service import create_review_for_validation
+        await create_review_for_validation(db, run)
         await db.commit()
     except Exception:
         try:
@@ -231,11 +213,17 @@ async def validate_file(
         submission_content = await asyncio.to_thread(submission.content.read)
         standard_content = await asyncio.to_thread(standard.content.read)
         submission_data = await extract_file_data(
-            submission_content, submission.file_format
+            submission_content,
+            submission.file_format,
+            filename=submission.filename,
         )
         standard_data = await extract_file_data(
-            standard_content, standard.file_format
+            standard_content,
+            standard.file_format,
+            filename=standard.filename,
         )
+        require_unambiguous_extraction(submission_data)
+        require_unambiguous_extraction(standard_data)
         submission_schema = await build_file_schema(
             submission_data, client.client_prefix
         )
@@ -260,7 +248,7 @@ async def validate_file(
                 similarity_threshold=semantic_similarity_threshold,
                 llm=llm,
             )
-            semantic_issues = _semantic_issues(semantic_result)
+            semantic_issues = semantic_result_to_issues(semantic_result)
         except Exception:
             logger.exception(
                 "Unexpected semantic matcher failure",
@@ -276,6 +264,24 @@ async def validate_file(
                     "Semantic matching failed due to an unexpected error.",
                 )
             ]
+    except AmbiguousFileExtractionError as exc:
+        logger.warning(
+            "Validation was blocked by ambiguous file extraction",
+            extra={
+                "validation_run_id": str(run_id),
+                "client_id": str(client_id),
+                "file_id": str(file_id),
+                "standard_version_id": str(context.standard_version_id),
+            },
+        )
+        status = ValidationStatus.FAILED
+        structural_issues = [
+            _new_issue(
+                "EXTRACTION_AMBIGUOUS",
+                f"{exc} Candidate details: "
+                f"{json.dumps(exc.diagnostics, ensure_ascii=False)}",
+            )
+        ]
     except Exception:
         logger.exception(
             "Validation pipeline failed",

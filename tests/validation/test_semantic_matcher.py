@@ -7,9 +7,12 @@ from backend.validation.schemas import (
     ColumnDefinition,
     ColumnMatchResponse,
     FileSchema,
+    IngestionSchemaAnalysis,
+    SchemaColumnMatch,
 )
 from backend.validation.semantic_matcher import (
     _find_candidate_pairs,
+    analyze_ingestion_schema,
     suggest_semantic_matches,
 )
 
@@ -251,3 +254,147 @@ async def test_candidate_filtering_runs_in_worker_thread(monkeypatch):
 
     assert result.status == "completed"
     assert candidate_thread_ids[0] != loop_thread_id
+
+
+@pytest.mark.asyncio
+async def test_ingestion_analysis_receives_only_column_metadata_and_accepts_type_change():
+    previous = make_schema("ABC", [("Customer", "string")])
+    uploaded = make_schema("ABC", [("Client", "integer")])
+    response = IngestionSchemaAnalysis(
+        semantic_matches=[
+            SchemaColumnMatch(previous_column="Customer", uploaded_column="Client")
+        ],
+        summary=(
+            "Data type changed for **Customer** and **Client** from string to integer."
+        ),
+    )
+    structured_llm = MagicMock()
+    structured_llm.ainvoke = AsyncMock(return_value=response)
+    mock_llm = MagicMock()
+    mock_llm.with_structured_output.return_value = structured_llm
+
+    result = await analyze_ingestion_schema(previous, uploaded, llm=mock_llm)
+
+    assert result.semantic_matches == response.semantic_matches
+    prompt = structured_llm.ainvoke.await_args.args[0]
+    metadata = prompt.split("Metadata:\n", 1)[1].rstrip()
+    assert metadata == (
+        '{"previous_columns": [{"name": "Customer", "data_type": "string", '
+        '"position": 0}], "uploaded_columns": [{"name": "Client", '
+        '"data_type": "integer", "position": 0}]}'
+    )
+    assert "records" not in metadata.casefold()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "matches",
+    [
+        [SchemaColumnMatch(previous_column="Missing", uploaded_column="Client")],
+        [
+            SchemaColumnMatch(previous_column="Customer", uploaded_column="Client"),
+            SchemaColumnMatch(previous_column="Customer", uploaded_column="Account"),
+        ],
+        [SchemaColumnMatch(previous_column="Customer", uploaded_column="Customer")],
+    ],
+)
+async def test_ingestion_analysis_rejects_invalid_or_ambiguous_matches(matches):
+    previous = make_schema("ABC", [("Customer", "string")])
+    uploaded = make_schema("ABC", [("Client", "string"), ("Account", "string")])
+    structured_llm = MagicMock()
+    structured_llm.ainvoke = AsyncMock(return_value=IngestionSchemaAnalysis(
+        semantic_matches=matches,
+        summary="No column changes were found.",
+    ))
+    mock_llm = MagicMock()
+    mock_llm.with_structured_output.return_value = structured_llm
+
+    with pytest.raises(ValueError):
+        await analyze_ingestion_schema(previous, uploaded, llm=mock_llm)
+
+
+@pytest.mark.asyncio
+async def test_ingestion_analysis_rejects_reusing_an_exact_name_match():
+    previous = make_schema("ABC", [("Customer", "string"), ("Legacy", "string")])
+    uploaded = make_schema("ABC", [("Customer", "string"), ("Client", "string")])
+    structured_llm = MagicMock()
+    structured_llm.ainvoke = AsyncMock(return_value=IngestionSchemaAnalysis(
+        semantic_matches=[
+            SchemaColumnMatch(previous_column="Customer", uploaded_column="Client")
+        ],
+        summary="No column changes were found.",
+    ))
+    mock_llm = MagicMock()
+    mock_llm.with_structured_output.return_value = structured_llm
+
+    with pytest.raises(ValueError, match="reuse exact-name"):
+        await analyze_ingestion_schema(previous, uploaded, llm=mock_llm)
+
+
+def test_does_not_pair_unmatched_column_with_exact_match_column():
+    standard = make_schema(
+        "MK",
+        [
+            ("Customer_ID", "string"),
+            ("Customer_Name", "string"),
+            ("Phone", "integer"),
+            ("City", "string"),
+        ],
+    )
+    uploaded = make_schema(
+        "MK",
+        [
+            ("Customer_ID", "string"),
+            ("Full_Name", "string"),
+            ("Phone", "integer"),
+            ("City", "string"),
+        ],
+    )
+
+    assert _find_candidate_pairs(standard, uploaded, similarity_threshold=0.60) == []
+
+
+@pytest.mark.asyncio
+async def test_ingestion_analysis_allows_duplicate_headers_matching_same_previous_column():
+    previous = make_schema("MK", [("Customer_Name", "string")])
+    uploaded = make_schema("MK", [("Name", "string"), ("Name [2]", "string")])
+    structured_llm = MagicMock()
+    structured_llm.ainvoke = AsyncMock(return_value=IngestionSchemaAnalysis(
+        semantic_matches=[
+            SchemaColumnMatch(previous_column="Customer_Name", uploaded_column="Name"),
+            SchemaColumnMatch(previous_column="Customer_Name", uploaded_column="Name [2]"),
+        ],
+        summary="**Customer_Name** is semantically equivalent to **Name** and **Name [2]**.",
+    ))
+    mock_llm = MagicMock()
+    mock_llm.with_structured_output.return_value = structured_llm
+
+    result = await analyze_ingestion_schema(previous, uploaded, llm=mock_llm)
+
+    assert [pair.uploaded_column for pair in result.semantic_matches] == [
+        "Name",
+        "Name [2]",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_ingestion_analysis_allows_previous_duplicate_headers_matching_uploaded_column():
+    previous = make_schema("MK", [("Name", "string"), ("Name [2]", "string")])
+    uploaded = make_schema("MK", [("Customer_Name", "string")])
+    structured_llm = MagicMock()
+    structured_llm.ainvoke = AsyncMock(return_value=IngestionSchemaAnalysis(
+        semantic_matches=[
+            SchemaColumnMatch(previous_column="Name", uploaded_column="Customer_Name"),
+            SchemaColumnMatch(previous_column="Name [2]", uploaded_column="Customer_Name"),
+        ],
+        summary="**Name** and **Name [2]** are semantically equivalent to **Customer_Name**.",
+    ))
+    mock_llm = MagicMock()
+    mock_llm.with_structured_output.return_value = structured_llm
+
+    result = await analyze_ingestion_schema(previous, uploaded, llm=mock_llm)
+
+    assert [pair.previous_column for pair in result.semantic_matches] == [
+        "Name",
+        "Name [2]",
+    ]

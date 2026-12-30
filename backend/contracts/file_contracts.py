@@ -53,6 +53,8 @@ class FileUploadResult(SharedContract):
     filename: str
     file_status: FileStatus
     is_duplicate: bool = False
+    record_count: int = 0
+    review_id: EntityId | None = None
     message: str | None = None
 
 
@@ -68,3 +70,14 @@ class StandardReference(SharedContract):
     standard_version_id: EntityId
     client_id: EntityId
     version_no: str
+
+
+class FileVersionMetadata(SharedContract):
+    logical_file_id: EntityId
+    file_id: EntityId
+    client_id: EntityId
+    filename: str
+    file_type: FileType
+    version_no: int
+    status: str
+    is_current: bool

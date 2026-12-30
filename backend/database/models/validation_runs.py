@@ -35,10 +35,10 @@ class ValidationRun(Base):
         index=True,
     )
 
-    standard_version_id: Mapped[uuid.UUID] = mapped_column(
+    standard_version_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("standard_file_versions.standard_version_id"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
 

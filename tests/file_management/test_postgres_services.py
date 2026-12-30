@@ -3,11 +3,6 @@ import os
 import uuid
 from io import BytesIO
 import pytest
-from sqlalchemy import text
-from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.ext.asyncio import create_async_engine
-from backend.core.config import settings
 from backend.database.models.clients import Client
 from backend.database.models.files import File
 from backend.database.models.client_current_standard import ClientCurrentStandard
@@ -17,37 +12,13 @@ from backend.file_management.retrieval import get_current_standard_version, get_
 from backend.file_management.storage import LocalStorage
 from backend.file_management.client_service import register_client
 from backend.file_management.upload import upload_file
-from backend.file_management.retrieval import get_file
-
-@pytest.fixture
-async def db():
-    test_url = os.environ.get("TEST_DATABASE_URL")
-    if not test_url:
-        pytest.skip("Set TEST_DATABASE_URL to a separate PostgreSQL test database.")
-    test_target = make_url(test_url)
-    app_target = make_url(settings.database_url)
-    if test_target.host == app_target.host and test_target.database == app_target.database:
-        pytest.fail("TEST_DATABASE_URL resolves to the application database; refusing to write test rows.")
-
-    engine = create_async_engine(test_url, pool_pre_ping=True)
-    connection = await engine.connect()
-    try:
-        revision = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        await connection.rollback()
-        if revision not in {"20261224_0002", "20261224_0003"}:
-            pytest.fail("The isolated TEST_DATABASE_URL database must be migrated through revision 20261224_0002.")
-        transaction = await connection.begin()
-        session = AsyncSession(bind=connection, expire_on_commit=False,
-                               join_transaction_mode="create_savepoint")
-        try:
-            yield session
-        finally:
-            await session.close()
-            if transaction.is_active:
-                await transaction.rollback()
-    finally:
-        await connection.close()
-        await engine.dispose()
+from backend.file_management.retrieval import get_file, list_files
+from backend.contracts.common import ReviewDecisionType, ValidationStatus
+from backend.contracts.review_contracts import ReviewDecisionRequest
+from backend.database.models.users import User
+from backend.database.models.validation_runs import ValidationRun
+from backend.file_management.versioning import get_current_file_version, get_file_version
+from backend.review.review_service import activate_review, create_review_for_validation, decide_review
 
 @pytest.mark.asyncio
 async def test_standard_activation_physical_table_rollback_and_exact_retrieval(db, tmp_path):
@@ -94,6 +65,81 @@ async def test_async_client_upload_duplicate_lookup_and_file_retrieval(db, tmp_p
     with retrieved.content as stream:
         assert stream.read() == b"Name\nRavi\n"
     duplicate = await upload_file(db, client_id=client.client_id, filename="another.csv",
-                                  content=BytesIO(b"Name\nRavi\n"), file_type="SUBMISSION",
+                                  content=BytesIO(b"Name\nRavi\n"), file_type="STANDARD",
                                   uploaded_by=uuid.uuid4(), storage=storage)
     assert duplicate.duplicate is not None
+    assert duplicate.file.file_id == uploaded.file.file_id
+    assert duplicate.file.filename == "client_data.csv"
+    assert len(list(tmp_path.rglob("*.csv"))) == 1
+
+
+@pytest.mark.asyncio
+async def test_pending_versions_stay_inactive_and_stale_approval_is_rejected(db, tmp_path):
+    client = await register_client(db, "version test", f"V{uuid.uuid4().hex[:12]}")
+    reviewer = User(username="reviewer", email=f"{uuid.uuid4().hex}@example.test",
+                    password_hash="test-hash", is_active=True)
+    db.add(reviewer)
+    await db.flush()
+    storage = LocalStorage(tmp_path)
+    standard_file_id = uuid.uuid4()
+    standard_key = f"clients/{client.client_id}/{standard_file_id.hex}.csv"
+    storage.upload(standard_key, BytesIO(b"Name\n"), "text/csv")
+    standard_file = File(file_id=standard_file_id, client_id=client.client_id, filename="standard.csv",
+                         file_hash=uuid.uuid4().hex, file_format="CSV", storage_key=standard_key,
+                         file_type="STANDARD", file_size=5, uploaded_by=reviewer.id, file_status="UPLOADED")
+    db.add(standard_file)
+    await db.flush()
+    standard = await activate_approved_standard(db, file_id=standard_file.file_id, client_id=client.client_id)
+
+    first = await upload_file(db, client_id=client.client_id, filename="records.csv",
+                              content=BytesIO(b"Name\nFirst\n"), file_type="SUBMISSION",
+                              uploaded_by=reviewer.id, storage=storage)
+    first_version = await get_file_version(db, client_id=client.client_id, file_id=first.file.file_id)
+    assert first_version.status == "PENDING"
+    assert all(item.file_id != first.file.file_id for item in await list_files(db, client.client_id))
+
+    second = await upload_file(db, client_id=client.client_id, filename="records.csv",
+                               content=BytesIO(b"Name\nSecond\n"), file_type="SUBMISSION",
+                               uploaded_by=reviewer.id, storage=storage)
+    assert second.file.file_id != first.file.file_id
+    assert second.file.filename == first.file.filename
+
+    runs = []
+    reviews = []
+    for candidate in (first.file, second.file):
+        run = ValidationRun(client_id=client.client_id, file_id=candidate.file_id,
+                            standard_version_id=standard.standard_version_id,
+                            status=ValidationStatus.PASSED, started_at=client.created_at,
+                            completed_at=client.created_at)
+        db.add(run)
+        await db.flush()
+        review = await create_review_for_validation(db, run)
+        assert review is not None
+        runs.append(run)
+        reviews.append(review)
+
+    first_decision = await decide_review(db, ReviewDecisionRequest(
+        review_id=reviews[0].review_id, validation_run_id=runs[0].validation_run_id,
+        client_id=client.client_id, file_id=first.file.file_id,
+        standard_version_id=standard.standard_version_id,
+        expected_current_file_id=None, decision=ReviewDecisionType.APPROVED,
+    ), reviewed_by=reviewer.id)
+    await db.commit()
+    await activate_review(db, reviews[0].review_id, activated_by=reviewer.id)
+    await db.commit()
+    current = await get_current_file_version(db, client_id=client.client_id,
+                                             filename="records.csv", file_type="SUBMISSION")
+    assert current is not None and current.file_id == first.file.file_id
+    assert first_decision.review_status == "APPROVED_PENDING_ACTIVATION"
+
+    await decide_review(db, ReviewDecisionRequest(
+        review_id=reviews[1].review_id, validation_run_id=runs[1].validation_run_id,
+        client_id=client.client_id, file_id=second.file.file_id,
+        standard_version_id=standard.standard_version_id,
+        expected_current_file_id=None, decision=ReviewDecisionType.APPROVED,
+    ), reviewed_by=reviewer.id)
+    await db.commit()
+    from backend.core.exceptions import StaleFileVersionError
+    with pytest.raises(StaleFileVersionError):
+        await activate_review(db, reviews[1].review_id, activated_by=reviewer.id)
+    await db.rollback()
