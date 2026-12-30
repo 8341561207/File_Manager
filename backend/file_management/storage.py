@@ -79,10 +79,17 @@ class B2Storage(ObjectStorage):
             raise StorageError("B2 storage settings are incomplete.")
         if client is None:
             import boto3
+            from botocore.config import Config
             client = boto3.client(
-                "s3", endpoint_url=settings.b2_endpoint_url,
+                "s3",
+                endpoint_url=settings.b2_endpoint_url,
                 aws_access_key_id=settings.b2_key_id,
                 aws_secret_access_key=settings.b2_application_key,
+                config=Config(
+                    connect_timeout=5,
+                    read_timeout=20,
+                    retries={"max_attempts": 2, "mode": "standard"},
+                ),
             )
         self.client = client
         self.bucket = settings.b2_bucket_name
@@ -125,11 +132,10 @@ class B2Storage(ObjectStorage):
                     )
 
             for version in versions:
-                self.client.delete_object(
-                    Bucket=self.bucket,
-                    Key=key,
-                    VersionId=version["VersionId"],
-                )
+                delete_kwargs = {"Bucket": self.bucket, "Key": key}
+                if version.get("VersionId"):
+                    delete_kwargs["VersionId"] = version["VersionId"]
+                self.client.delete_object(**delete_kwargs)
         except Exception as exc:
             raise StorageError("Object storage deletion failed.") from exc
 

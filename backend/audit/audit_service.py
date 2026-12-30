@@ -4,6 +4,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.database.models.audit_logs import AuditLog
+from backend.database.models.clients import Client
+from backend.database.models.users import User
 
 
 async def record_audit_event(
@@ -30,9 +32,38 @@ async def record_audit_event(
     return row
 
 
-async def list_audit_events(db: AsyncSession, *, client_id=None, limit: int = 100) -> list[AuditLog]:
+async def list_audit_events(db: AsyncSession, *, client_id=None, limit: int = 100) -> list[dict]:
     safe_limit = min(max(limit, 1), 500)
-    query = select(AuditLog).order_by(AuditLog.created_at.desc(), AuditLog.audit_id.desc()).limit(safe_limit)
+    query = (
+        select(
+            AuditLog,
+            User.username,
+            User.email,
+            Client.client_name,
+            Client.client_prefix,
+        )
+        .outerjoin(User, User.id == AuditLog.actor_user_id)
+        .outerjoin(Client, Client.client_id == AuditLog.client_id)
+        .order_by(AuditLog.created_at.desc(), AuditLog.audit_id.desc())
+        .limit(safe_limit)
+    )
     if client_id is not None:
         query = query.where(AuditLog.client_id == client_id)
-    return list((await db.scalars(query)).all())
+    rows = (await db.execute(query)).all()
+    return [
+        {
+            "audit_id": audit.audit_id,
+            "actor_user_id": audit.actor_user_id,
+            "actor_username": actor_username,
+            "actor_email": actor_email,
+            "client_id": audit.client_id,
+            "client_name": client_name,
+            "client_prefix": client_prefix,
+            "action": audit.action,
+            "entity_type": audit.entity_type,
+            "entity_id": audit.entity_id,
+            "details": audit.details,
+            "created_at": audit.created_at,
+        }
+        for audit, actor_username, actor_email, client_name, client_prefix in rows
+    ]

@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -52,6 +53,28 @@ class UploadProcessingResult:
     message: str = ""
 
 
+_DUPLICATE_SUFFIX_RE = re.compile(r"^(.+?)\s+\[([2-9]|\d{2,})\]$")
+
+
+def _duplicate_base_key(name: str) -> str:
+    normalized = name.strip().casefold()
+    match = _DUPLICATE_SUFFIX_RE.fullmatch(normalized)
+    return match.group(1).strip() if match else normalized
+
+
+def _duplicate_siblings_by_base(
+    uploaded_by_name: dict[str, ColumnDefinition],
+) -> dict[str, list[tuple[str, ColumnDefinition]]]:
+    groups: dict[str, list[tuple[str, ColumnDefinition]]] = {}
+    for name, column in uploaded_by_name.items():
+        groups.setdefault(_duplicate_base_key(name), []).append((name, column))
+    return {
+        base: members
+        for base, members in groups.items()
+        if base in uploaded_by_name and len(members) > 1
+    }
+
+
 def _schema_change_issues(
     previous_schema: FileSchema,
     uploaded_schema: FileSchema,
@@ -66,6 +89,7 @@ def _schema_change_issues(
     uploaded_by_name = {
         column.name.casefold(): column for column in uploaded_schema.columns
     }
+    duplicate_groups = _duplicate_siblings_by_base(uploaded_by_name)
     matched_previous: set[str] = set()
     matched_uploaded: set[str] = set()
     issues: list[ValidationIssue] = []
@@ -89,6 +113,36 @@ def _schema_change_issues(
             requires_review=True,
         ))
 
+    def add_semantic_or_type_issue(
+        previous_column: ColumnDefinition,
+        uploaded_column: ColumnDefinition,
+        *,
+        is_duplicate_occurrence: bool = False,
+    ) -> None:
+        if (
+            previous_column.data_type != uploaded_column.data_type
+            and previous_column.data_type != "unknown"
+            and uploaded_column.data_type != "unknown"
+        ):
+            add_type_change(previous_column, uploaded_column)
+        else:
+            note = " (duplicate header occurrence)" if is_duplicate_occurrence else ""
+            issues.append(ValidationIssue(
+                issue_id=uuid4(),
+                issue_type="SEMANTIC_COLUMN_MATCH",
+                expected_column=previous_column.name,
+                actual_column=uploaded_column.name,
+                semantic_suggestion=uploaded_column.name,
+                expected_data_type=previous_column.data_type,
+                actual_data_type=uploaded_column.data_type,
+                column_position=uploaded_column.position,
+                explanation=(
+                    f"'{previous_column.name}' is semantically equivalent to "
+                    f"'{uploaded_column.name}'{note}."
+                ),
+                requires_review=True,
+            ))
+
     for name in previous_by_name:
         if name not in uploaded_by_name:
             continue
@@ -102,6 +156,15 @@ def _schema_change_issues(
             and uploaded_column.data_type != "unknown"
         ):
             add_type_change(previous_column, uploaded_column)
+        for sibling_name, sibling_column in duplicate_groups.get(_duplicate_base_key(name), []):
+            if sibling_name in matched_uploaded or sibling_name in previous_by_name:
+                continue
+            matched_uploaded.add(sibling_name)
+            add_semantic_or_type_issue(
+                previous_column,
+                sibling_column,
+                is_duplicate_occurrence=True,
+            )
 
     for pair in semantic_matches:
         previous_name = pair.previous_column.casefold()
@@ -109,29 +172,20 @@ def _schema_change_issues(
         previous_column = previous_by_name[previous_name]
         uploaded_column = uploaded_by_name[uploaded_name]
         matched_previous.add(previous_name)
-        matched_uploaded.add(uploaded_name)
-        if (
-            previous_column.data_type != uploaded_column.data_type
-            and previous_column.data_type != "unknown"
-            and uploaded_column.data_type != "unknown"
+        if uploaded_name not in matched_uploaded:
+            matched_uploaded.add(uploaded_name)
+            add_semantic_or_type_issue(previous_column, uploaded_column)
+        for sibling_name, sibling_column in duplicate_groups.get(
+            _duplicate_base_key(uploaded_name), []
         ):
-            add_type_change(previous_column, uploaded_column)
-        else:
-            issues.append(ValidationIssue(
-                issue_id=uuid4(),
-                issue_type="SEMANTIC_COLUMN_MATCH",
-                expected_column=previous_column.name,
-                actual_column=uploaded_column.name,
-                semantic_suggestion=uploaded_column.name,
-                expected_data_type=previous_column.data_type,
-                actual_data_type=uploaded_column.data_type,
-                column_position=uploaded_column.position,
-                explanation=(
-                    f"'{previous_column.name}' is semantically equivalent to "
-                    f"'{uploaded_column.name}'."
-                ),
-                requires_review=True,
-            ))
+            if sibling_name in matched_uploaded or sibling_name in previous_by_name:
+                continue
+            matched_uploaded.add(sibling_name)
+            add_semantic_or_type_issue(
+                previous_column,
+                sibling_column,
+                is_duplicate_occurrence=True,
+            )
 
     if matching_available:
         for name, column in previous_by_name.items():
@@ -179,6 +233,11 @@ def _fallback_schema_summary(
             "LLM semantic matching is unavailable; differently named columns "
             "need manual review before they can be classified as missing or additional."
         )
+    semantic_by_expected: dict[str, list[str]] = {}
+    for issue in issues:
+        if issue.issue_type == "SEMANTIC_COLUMN_MATCH" and issue.expected_column and issue.actual_column:
+            semantic_by_expected.setdefault(issue.expected_column, []).append(issue.actual_column)
+    emitted_semantic_expected: set[str] = set()
     for issue in issues:
         if issue.issue_type == "MISSING_COLUMN":
             sentences.append(f"Missing column - **{issue.expected_column}**.")
@@ -195,9 +254,16 @@ def _fallback_schema_summary(
                 f"{issue.expected_data_type} to {issue.actual_data_type}."
             )
         elif issue.issue_type == "SEMANTIC_COLUMN_MATCH":
+            if issue.expected_column in emitted_semantic_expected:
+                continue
+            emitted_semantic_expected.add(issue.expected_column)
+            matched_actuals = semantic_by_expected.get(
+                issue.expected_column,
+                [issue.actual_column] if issue.actual_column else [],
+            )
+            targets = " and ".join(f"**{name}**" for name in matched_actuals)
             sentences.append(
-                f"**{issue.expected_column}** is semantically equivalent to "
-                f"**{issue.actual_column}**."
+                f"**{issue.expected_column}** is semantically equivalent to {targets}."
             )
         elif issue.issue_type == "COLUMN_ORDER_CHANGED":
             sentences.append("Column order changed.")
@@ -387,6 +453,41 @@ async def _store_validation_and_review(
     return review
 
 
+def _unmatched_schemas_for_semantic_analysis(
+    previous_schema: FileSchema,
+    uploaded_schema: FileSchema,
+) -> tuple[FileSchema, FileSchema] | None:
+    previous_names = {column.name.casefold() for column in previous_schema.columns}
+    uploaded_by_name = {
+        column.name.casefold(): column for column in uploaded_schema.columns
+    }
+    exact_matches = previous_names & set(uploaded_by_name)
+    duplicate_groups = _duplicate_siblings_by_base(uploaded_by_name)
+    covered_uploaded = set(exact_matches)
+    for name in exact_matches:
+        for sibling_name, _ in duplicate_groups.get(_duplicate_base_key(name), []):
+            covered_uploaded.add(sibling_name)
+
+    unmatched_previous = [
+        column
+        for column in previous_schema.columns
+        if column.name.casefold() not in exact_matches
+    ]
+    unmatched_uploaded = [
+        column
+        for column in uploaded_schema.columns
+        if column.name.casefold() not in covered_uploaded
+    ]
+    if not unmatched_previous or not unmatched_uploaded:
+        return None
+    if len(unmatched_previous) == len(previous_schema.columns) and len(unmatched_uploaded) == len(uploaded_schema.columns):
+        return previous_schema, uploaded_schema
+    return (
+        FileSchema(client_prefix=previous_schema.client_prefix, columns=unmatched_previous),
+        FileSchema(client_prefix=uploaded_schema.client_prefix, columns=unmatched_uploaded),
+    )
+
+
 async def process_partner_upload(
     db: AsyncSession,
     *,
@@ -475,26 +576,31 @@ async def process_partner_upload(
         for issue in structural_issues
     )
     matching_available = True
-    try:
-        analysis = await analyze_ingestion_schema(
-            current_schema,
-            submitted_schema,
-        )
-    except Exception:
-        logger.exception(
-            "Semantic schema analysis failed during upload ingestion",
-            extra={"client_id": str(client_id), "file_id": str(file_id)},
-        )
-        analysis = IngestionSchemaAnalysis(
-            semantic_matches=[],
-            summary="Semantic analysis is unavailable.",
-        )
-        matching_available = False
+    unmatched_pair = _unmatched_schemas_for_semantic_analysis(
+        current_schema,
+        submitted_schema,
+    )
+    if unmatched_pair is None:
+        semantic_matches: list[SchemaColumnMatch] = []
+        raw_summary = ""
+    else:
+        try:
+            analysis = await analyze_ingestion_schema(*unmatched_pair)
+            semantic_matches = analysis.semantic_matches
+            raw_summary = analysis.summary
+        except Exception:
+            logger.exception(
+                "Semantic schema analysis failed during upload ingestion",
+                extra={"client_id": str(client_id), "file_id": str(file_id)},
+            )
+            semantic_matches = []
+            raw_summary = ""
+            matching_available = False
 
     issues = _schema_change_issues(
         current_schema,
         submitted_schema,
-        analysis.semantic_matches,
+        semantic_matches,
         matching_available=matching_available,
         column_order_changed=column_order_changed,
     )
@@ -505,9 +611,9 @@ async def process_partner_upload(
             explanation="Semantic matching could not evaluate the schema.",
             requires_review=True,
         ))
-    summary = analysis.summary if matching_available else ""
+    summary = raw_summary if matching_available else ""
     if not summary or not _summary_matches_findings(summary, issues):
-        if matching_available:
+        if matching_available and unmatched_pair is not None:
             logger.warning(
                 "LLM schema summary did not match validated findings; using a deterministic summary",
                 extra={"client_id": str(client_id), "file_id": str(file_id)},

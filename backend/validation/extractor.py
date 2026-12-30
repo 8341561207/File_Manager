@@ -395,6 +395,32 @@ def _lookahead_rows(
     return following
 
 
+def _is_data_scalar(value: Any) -> bool:
+    if _is_empty(value):
+        return False
+    if isinstance(value, (bool, int, float, Decimal)):
+        return True
+    if hasattr(value, "isoformat") and not isinstance(value, str):
+        return True
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    return bool(
+        re.fullmatch(r"[-+]?\d+(?:[.,]\d+)?", text)
+        or re.fullmatch(
+            r"\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[T\s]\d{2}:\d{2}(?::\d{2})?)?",
+            text,
+        )
+        or re.fullmatch(r"\d{1,2}[-/]\d{1,2}[-/]\d{2,4}", text)
+        or re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", text)
+        or re.fullmatch(r"\+?\d[\d\s()-]{5,}", text)
+    )
+
+
+def _row_has_data_scalar(row: _SourceRow) -> bool:
+    return any(_is_data_scalar(value) for value in row.cells.values())
+
+
 def _is_multiline_header(
     first: _SourceRow,
     second: _SourceRow,
@@ -402,21 +428,26 @@ def _is_multiline_header(
 ) -> bool:
     if second.row_number != first.row_number + 1:
         return False
+    if _row_has_data_scalar(second):
+        return False
+    if first.row_number in (merged_header_rows or set()):
+        return True
+    if _row_has_data_scalar(first):
+        return False
     first_values = [
         part.casefold()
         for value in first.cells.values()
         if (part := _as_header_part(value))
     ]
     repeated_groups = len(first_values) != len(set(first_values))
-    has_gaps = any(_is_empty(first.cells.get(col)) for col in range(
-        min(first.cells, default=1),
-        max(first.cells, default=0) + 1,
-    ))
-    return (
-        repeated_groups
-        or has_gaps
-        or first.row_number in (merged_header_rows or set())
+    populated_cols = [
+        col for col, value in first.cells.items() if not _is_empty(value)
+    ]
+    has_gaps = bool(populated_cols) and any(
+        _is_empty(first.cells.get(col))
+        for col in range(min(populated_cols), max(populated_cols) + 1)
     )
+    return repeated_groups or has_gaps
 
 
 def _candidate_score(
@@ -661,8 +692,11 @@ def _find_candidates(
             and any(
                 len(previous.header_rows) == 1
                 and previous.sheet_name == candidate.sheet_name
-                and previous.raw_signature == candidate.raw_signature
                 and max(previous.header_rows) < row_number
+                and _matches_repeated_header(
+                    candidate.raw_signature,
+                    (previous.raw_signature,),
+                )
                 for previous in filtered
             )
         )
@@ -717,12 +751,86 @@ def _choose_candidate(
                 candidates=[*visible, *hidden],
                 warnings=warnings,
             )
-    separated_candidates = [
-        candidate
-        for candidate in filtered[1:]
-        if candidate.blank_before_header
-        and candidate.score >= top.score - 2.0
-    ]
+    def _is_data_row_inside_top(candidate: _TableCandidate) -> bool:
+        if (
+            candidate.sheet_name != top.sheet_name
+            or min(candidate.header_rows) <= max(top.header_rows)
+            or set(candidate.source_columns) != set(top.source_columns)
+        ):
+            return False
+        top_all_text = all(
+            isinstance(value, str) and not re.fullmatch(r"[-+]?\d+(?:[.,]\d+)?", value.strip())
+            for raw_row in top.original_headers
+            for value in raw_row
+            if not _is_empty(value)
+        )
+        candidate_has_numeric = any(
+            isinstance(value, (int, float))
+            or (isinstance(value, str) and re.fullmatch(r"[-+]?\d+(?:[.,]\d+)?", value.strip()))
+            for raw_row in candidate.original_headers
+            for value in raw_row
+            if not _is_empty(value)
+        )
+        return top_all_text and candidate_has_numeric
+
+    def _is_narrow_metadata_above_top(candidate: _TableCandidate) -> bool:
+        return (
+            candidate.sheet_name == top.sheet_name
+            and max(candidate.header_rows) < min(top.header_rows)
+            and sum(1 for header in candidate.headers if header is not None)
+            < sum(1 for header in top.headers if header is not None)
+        )
+
+    def _is_trailing_footer_note(candidate: _TableCandidate) -> bool:
+        non_empty = [header for header in candidate.headers if header is not None]
+        return (
+            candidate.sheet_name == top.sheet_name
+            and min(candidate.header_rows) > max(top.header_rows)
+            and len(non_empty) == 1
+            and _is_explicit_footer_note(non_empty[0])
+        )
+
+    def _better_table_below_title(candidate: _TableCandidate) -> _TableCandidate | None:
+        if min(candidate.header_rows) <= max(top.header_rows):
+            return None
+        candidate_width = sum(1 for header in candidate.headers if header is not None)
+        better = [
+            other
+            for other in filtered
+            if other is not top
+            and other is not candidate
+            and other.sheet_name == candidate.sheet_name
+            and min(other.header_rows) > max(candidate.header_rows)
+            and sum(1 for header in other.headers if header is not None) > candidate_width
+            and other.score >= candidate.score
+        ]
+        if not better:
+            return None
+        return max(
+            better,
+            key=lambda item: (item.score, -min(item.header_rows)),
+        )
+
+    separated_candidates: list[_TableCandidate] = []
+    seen_ranges: set[tuple[str | None, tuple[int, ...], int, int]] = set()
+    for candidate in filtered[1:]:
+        if (
+            candidate.blank_before_header
+            and candidate.score >= top.score - 2.0
+            and not _is_data_row_inside_top(candidate)
+            and not _is_narrow_metadata_above_top(candidate)
+            and not _is_trailing_footer_note(candidate)
+        ):
+            replacement = _better_table_below_title(candidate) or candidate
+            key = (
+                replacement.sheet_name,
+                replacement.header_rows,
+                replacement.min_col,
+                replacement.max_col,
+            )
+            if key not in seen_ranges:
+                seen_ranges.add(key)
+                separated_candidates.append(replacement)
     if separated_candidates:
         return _ambiguous_result(
             file_format=file_format,
@@ -738,6 +846,10 @@ def _choose_candidate(
         candidate
         for candidate in filtered[1:]
         if abs(top.score - candidate.score) < 0.5
+        and not _is_data_row_inside_top(candidate)
+        and not _is_narrow_metadata_above_top(candidate)
+        and not _is_trailing_footer_note(candidate)
+        and _better_table_below_title(candidate) is None
     ]
     if tied:
         return _ambiguous_result(
@@ -858,7 +970,7 @@ def _looks_like_summary(
         or (isinstance(value, str) and re.fullmatch(r"[-+]?\d+(?:[.,]\d+)?", value.strip()))
         for _, value in populated[1:]
     )
-    return sparse and aggregate and row.blank_before
+    return sparse and aggregate and (row.blank_before or len(populated) < len(candidate.headers))
 
 
 def _is_explicit_footer_note(value: Any) -> bool:
@@ -875,6 +987,29 @@ def _is_explicit_footer_note(value: Any) -> bool:
         "confidentiality:",
         "end of report",
     ))
+
+
+def _matches_repeated_header(
+    row_key: tuple[str | None, ...],
+    signatures: Sequence[tuple[str | None, ...]],
+) -> bool:
+    for signature in signatures:
+        if row_key == signature:
+            return True
+        if len(row_key) != len(signature):
+            continue
+        populated = [
+            (actual, expected)
+            for actual, expected in zip(row_key, signature)
+            if actual is not None
+        ]
+        if (
+            len(populated) >= 2
+            and len(populated) >= len(signature) - 1
+            and all(actual == expected for actual, expected in populated)
+        ):
+            return True
+    return False
 
 
 def _extract_candidate_records(
@@ -919,7 +1054,7 @@ def _extract_candidate_records(
             continue
 
         row_key = _candidate_row_key(row, candidate)
-        if row_key in repeated_keys:
+        if _matches_repeated_header(row_key, tuple(repeated_keys)):
             ignored_row_count += 1
             if len(ignored_rows) < MAX_DIAGNOSTIC_ROWS:
                 ignored_rows.append(ExtractionIgnoredRow(
@@ -933,7 +1068,7 @@ def _extract_candidate_records(
             for value in _candidate_row_values(row, candidate)
             if not _is_empty(value)
         ]
-        if row.blank_before and records and len(populated_values) == 1:
+        if records and len(populated_values) == 1:
             if _is_explicit_footer_note(populated_values[0]):
                 ignored_row_count += 1
                 if len(ignored_rows) < MAX_DIAGNOSTIC_ROWS:
@@ -942,16 +1077,17 @@ def _extract_candidate_records(
                         reason="explicit_footer_note",
                     ))
                 continue
-            return _ambiguous_result(
-                file_format=file_format,
-                filename=filename,
-                message=(
-                    f"Row {row.row_number} contains a sparse value after a blank "
-                    "row; it may be a footer note or a partial business record."
-                ),
-                candidates=[candidate],
-                warnings=warnings,
-            )
+            if row.blank_before:
+                return _ambiguous_result(
+                    file_format=file_format,
+                    filename=filename,
+                    message=(
+                        f"Row {row.row_number} contains a sparse value after a blank "
+                        "row; it may be a footer note or a partial business record."
+                    ),
+                    candidates=[candidate],
+                    warnings=warnings,
+                )
 
         populated_outside = [
             (column, value)
@@ -998,6 +1134,12 @@ def _extract_candidate_records(
             )
         is_last = not any(
             not _row_is_empty(future)
+            and not (
+                len([v for v in _candidate_row_values(future, candidate) if not _is_empty(v)]) == 1
+                and _is_explicit_footer_note(
+                    next(v for v in _candidate_row_values(future, candidate) if not _is_empty(v))
+                )
+            )
             for future in post_rows[position + 1:]
         )
         if _looks_like_summary(row, candidate, is_last_content_row=is_last):

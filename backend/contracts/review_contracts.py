@@ -20,6 +20,8 @@ class ReviewItem(SharedContract):
     review_id: EntityId
     validation_run_id: EntityId
     client_id: EntityId
+    client_name: str | None = None
+    client_prefix: str | None = None
     file_id: EntityId
     standard_version_id: EntityId | None = None
     filename: str | None = None

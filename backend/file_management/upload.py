@@ -6,7 +6,6 @@ import hashlib
 import io
 import json
 import logging
-import hashlib as _hashlib
 import uuid
 import zipfile
 from dataclasses import dataclass
@@ -150,11 +149,11 @@ async def upload_file(db: AsyncSession, *, client_id, filename: str, content: Bi
             f"Filename must start with the registered client prefix '{required_prefix}'."
         )
     digest, size, fmt = await asyncio.to_thread(hash_and_validate, content, filename)
-    lock_digest = _hashlib.blake2b(f"duplicate:{client_id}:{digest}".encode(), digest_size=8).digest()
+    lock_digest = hashlib.blake2b(f"duplicate:{client_id}:{digest}".encode(), digest_size=8).digest()
     lock_key = int.from_bytes(lock_digest, byteorder="big", signed=True)
     await db.execute(text("SELECT pg_advisory_xact_lock(:lock_key)"), {"lock_key": lock_key})
 
-    identity_bytes = _hashlib.blake2b(f"identity:{client_id}:{filename}".encode(), digest_size=8).digest()
+    identity_bytes = hashlib.blake2b(f"identity:{client_id}:{filename}".encode(), digest_size=8).digest()
     identity_lock_key = int.from_bytes(identity_bytes, byteorder="big", signed=True)
     await db.execute(text("SELECT pg_advisory_xact_lock(:lock_key)"), {"lock_key": identity_lock_key})
 
@@ -167,13 +166,13 @@ async def upload_file(db: AsyncSession, *, client_id, filename: str, content: Bi
         current_standard_name = await db.scalar(select(File.filename).where(
             File.client_id == client_id,
             File.file_type == "STANDARD",
-            File.file_status != "DELETED",
+            File.file_status.notin_(("DELETED", "REJECTED", "FAILED")),
         ).order_by(File.created_at.desc()).limit(1))
 
     existing_name = await db.scalar(select(File).where(
         File.client_id == client_id,
         File.filename == filename,
-        File.file_status != "DELETED",
+        File.file_status.notin_(("DELETED", "REJECTED", "FAILED")),
     ).order_by(File.created_at.desc()).limit(1))
     if file_type == "STANDARD" and current_standard_name is not None and filename != current_standard_name:
         await db.rollback()

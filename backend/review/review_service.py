@@ -10,6 +10,7 @@ from backend.contracts.common import ReviewDecisionType, ReviewStatus, Validatio
 from backend.contracts.review_contracts import ReviewDecisionRequest, ReviewDecisionResponse, ReviewItem
 from backend.contracts.validation_contracts import ValidationIssue
 from backend.core.exceptions import ReviewConflictError, ReviewNotFoundError, StaleFileVersionError
+from backend.database.models.clients import Client
 from backend.database.models.client_schemas import ClientSchema
 from backend.database.models.files import File
 from backend.database.models.logical_files import LogicalFile, LogicalFileVersion
@@ -17,6 +18,7 @@ from backend.database.models.reviews import Review
 from backend.database.models.review_decisions import ReviewDecision
 from backend.database.models.validation_runs import ValidationRun
 from backend.database.models.validation_issues import ValidationIssue as ValidationIssueModel
+from backend.file_management.storage import get_storage
 from backend.file_management.versioning import activate_approved_file_version, reject_file_version
 from backend.audit.audit_service import record_audit_event
 from backend.file_management.records import persist_records
@@ -65,15 +67,31 @@ async def create_review_for_validation(db: AsyncSession, run: ValidationRun) -> 
     return review
 
 
-async def list_review_queue(db: AsyncSession) -> list[ReviewItem]:
-    rows = (await db.scalars(select(Review).where(
+async def list_review_queue(db: AsyncSession, *, client_id=None) -> list[ReviewItem]:
+    query = select(Review).where(
         Review.status.in_((ReviewStatus.PENDING_REVIEW.value,
                            ReviewStatus.APPROVED_PENDING_ACTIVATION.value,
                            ReviewStatus.ACTIVATION_FAILED.value))
-    ).order_by(Review.created_at, Review.review_id))).all()
+    )
+    if client_id is not None:
+        query = query.where(Review.client_id == client_id)
+    rows = (await db.scalars(query.order_by(Review.created_at, Review.review_id))).all()
+    if not rows:
+        return []
+    client_ids = {row.client_id for row in rows}
+    file_ids = {row.file_id for row in rows}
+    clients = {
+        client.client_id: client
+        for client in (await db.scalars(select(Client).where(Client.client_id.in_(client_ids)))).all()
+    }
+    files = {
+        file.file_id: file
+        for file in (await db.scalars(select(File).where(File.file_id.in_(file_ids)))).all()
+    }
     items = []
     for row in rows:
-        file = await db.get(File, row.file_id)
+        client = clients.get(row.client_id)
+        file = files.get(row.file_id)
         issue_rows = (await db.scalars(select(ValidationIssueModel).where(
             ValidationIssueModel.validation_run_id == row.validation_run_id
         ).order_by(ValidationIssueModel.column_position, ValidationIssueModel.created_at))).all()
@@ -81,6 +99,8 @@ async def list_review_queue(db: AsyncSession) -> list[ReviewItem]:
             review_id=row.review_id,
             validation_run_id=row.validation_run_id,
             client_id=row.client_id,
+            client_name=client.client_name if client else None,
+            client_prefix=client.client_prefix if client else None,
             file_id=row.file_id,
             standard_version_id=row.standard_version_id,
             filename=file.filename if file else None,
@@ -148,19 +168,27 @@ async def decide_review(
         reviewed_at=datetime.now(timezone.utc),
     )
     db.add(decision)
+    storage_deleted = False
     if request.decision == ReviewDecisionType.REJECTED:
         review.status = ReviewStatus.REJECTED.value
         await reject_file_version(db, client_id=review.client_id, file_id=review.file_id)
         file = await db.get(File, review.file_id)
         if file is not None:
+            storage_key = getattr(file, "storage_key", None)
+            if storage_key:
+                await asyncio.to_thread(get_storage().delete, storage_key)
+                storage_deleted = True
             file.file_status = "REJECTED"
     else:
         review.status = ReviewStatus.APPROVED_PENDING_ACTIVATION.value
+    details = {"validation_run_id": str(review.validation_run_id), "file_id": str(review.file_id)}
+    if request.decision == ReviewDecisionType.REJECTED:
+        details["storage_object_deleted"] = storage_deleted
     await record_audit_event(
         db, actor_user_id=reviewed_by, client_id=review.client_id,
         action=f"review.{request.decision.value.lower()}", entity_type="review",
         entity_id=review.review_id,
-        details={"validation_run_id": str(review.validation_run_id), "file_id": str(review.file_id)},
+        details=details,
     )
     await db.flush()
     return ReviewDecisionResponse(

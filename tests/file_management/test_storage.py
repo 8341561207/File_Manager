@@ -110,3 +110,30 @@ def test_b2_delete_purges_all_versions_and_exact_key_only(monkeypatch):
     assert storage.exists("clients/a/file.csv.backup")
     assert client.versions["clients/a/file.csv"] == []
     assert client.delete_markers["clients/a/file.csv"] == []
+
+
+def test_b2_default_client_sets_fail_fast_timeouts(monkeypatch):
+    import boto3
+    from backend.core import config
+
+    monkeypatch.setattr(config.settings, "b2_key_id", "id")
+    monkeypatch.setattr(config.settings, "b2_application_key", "key")
+    monkeypatch.setattr(config.settings, "b2_bucket_name", "bucket")
+    monkeypatch.setattr(config.settings, "b2_endpoint_url", "https://example.invalid")
+
+    captured = {}
+
+    def fake_boto_client(service, **kwargs):
+        captured["service"] = service
+        captured["kwargs"] = kwargs
+        return FakeB2()
+
+    monkeypatch.setattr(boto3, "client", fake_boto_client)
+
+    B2Storage()
+
+    assert captured["service"] == "s3"
+    cfg = captured["kwargs"]["config"]
+    assert cfg.connect_timeout == 5
+    assert cfg.read_timeout == 20
+    assert cfg.retries == {"max_attempts": 2, "mode": "standard"}
