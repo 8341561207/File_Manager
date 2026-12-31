@@ -20,6 +20,11 @@ class ClientSchema(Base):
     )
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     schema_json: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    transformations_json: Mapped[dict[str, str]] = mapped_column(
+        JSONB,
+        nullable=False,
+        default=dict,
+    )
     source_file_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("files.file_id", ondelete="RESTRICT"),

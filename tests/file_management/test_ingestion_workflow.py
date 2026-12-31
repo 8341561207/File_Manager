@@ -246,3 +246,135 @@ def test_successful_matching_classifies_remaining_columns_as_missing_and_added()
         ("MISSING_COLUMN", "Legacy ID"),
         ("ADDED_COLUMN", "New ID"),
     }
+
+
+def test_duplicate_columns_both_match_same_standard_column_semantically():
+    previous = FileSchema(
+        client_prefix="MK",
+        columns=[
+            ColumnDefinition(name="Customer_ID", data_type="string", position=0),
+            ColumnDefinition(name="Customer_Name", data_type="string", position=1),
+            ColumnDefinition(name="Phone", data_type="integer", position=2),
+            ColumnDefinition(name="City", data_type="string", position=3),
+        ],
+    )
+    uploaded = FileSchema(
+        client_prefix="MK",
+        columns=[
+            ColumnDefinition(name="Customer_ID", data_type="string", position=0),
+            ColumnDefinition(name="Name", data_type="string", position=1),
+            ColumnDefinition(name="Name [2]", data_type="string", position=2),
+            ColumnDefinition(name="City", data_type="string", position=3),
+        ],
+    )
+
+    issues = ingestion_workflow._schema_change_issues(
+        previous,
+        uploaded,
+        [SchemaColumnMatch(previous_column="Customer_Name", uploaded_column="Name")],
+        matching_available=True,
+        column_order_changed=False,
+    )
+
+    semantic = [
+        (issue.expected_column, issue.actual_column)
+        for issue in issues
+        if issue.issue_type == "SEMANTIC_COLUMN_MATCH"
+    ]
+    assert semantic == [
+        ("Customer_Name", "Name"),
+        ("Customer_Name", "Name [2]"),
+    ]
+    assert [i for i in issues if i.issue_type == "ADDED_COLUMN"] == []
+    assert [i.expected_column for i in issues if i.issue_type == "MISSING_COLUMN"] == ["Phone"]
+    summary = ingestion_workflow._fallback_schema_summary(
+        issues,
+        matching_available=True,
+    )
+    assert "**Customer_Name** is semantically equivalent to **Name** and **Name [2]**." in summary
+    assert ingestion_workflow._summary_matches_findings(summary, issues) is True
+
+
+@pytest.mark.asyncio
+async def test_skips_llm_when_all_uploaded_columns_match_existing_names(monkeypatch):
+    client_id, file_id = uuid4(), uuid4()
+    client = SimpleNamespace(client_prefix="MK")
+    file = SimpleNamespace(
+        file_id=file_id,
+        client_id=client_id,
+        file_status="UPLOADED",
+    )
+    logical = SimpleNamespace(logical_file_id=uuid4(), current_file_id=None)
+    version = SimpleNamespace(status="PENDING")
+    current_schema = FileSchema(
+        client_prefix="MK",
+        columns=[
+            ColumnDefinition(name="Customer_ID", data_type="string", position=0),
+            ColumnDefinition(name="Customer_Name", data_type="string", position=1),
+            ColumnDefinition(name="Phone", data_type="integer", position=2),
+            ColumnDefinition(name="City", data_type="string", position=3),
+        ],
+    )
+    submitted_schema = FileSchema(
+        client_prefix="MK",
+        columns=[
+            ColumnDefinition(name="Customer_ID", data_type="string", position=0),
+            ColumnDefinition(name="Customer_Name", data_type="string", position=1),
+            ColumnDefinition(name="City", data_type="string", position=2),
+        ],
+    )
+    accepted = SimpleNamespace(
+        schema_json=current_schema.model_dump(mode="json"),
+        version=1,
+    )
+
+    monkeypatch.setattr(
+        "backend.file_management.client_service.get_client",
+        AsyncMock(return_value=client),
+    )
+    monkeypatch.setattr(
+        ingestion_workflow,
+        "_extract",
+        AsyncMock(return_value=(submitted_schema, [{"Customer_ID": "001501"}])),
+    )
+    monkeypatch.setattr(
+        ingestion_workflow,
+        "compare_schemas",
+        AsyncMock(return_value=[SimpleNamespace(issue_type="MISSING_COLUMN")]),
+    )
+    schema_analyzer = AsyncMock()
+    monkeypatch.setattr(
+        ingestion_workflow,
+        "analyze_ingestion_schema",
+        schema_analyzer,
+    )
+    monkeypatch.setattr(
+        ingestion_workflow,
+        "record_audit_event",
+        AsyncMock(),
+    )
+
+    db = SimpleNamespace(
+        execute=AsyncMock(),
+        scalar=AsyncMock(side_effect=[file, logical, version, accepted]),
+        add=Mock(),
+        add_all=Mock(),
+        flush=AsyncMock(),
+        commit=AsyncMock(),
+    )
+
+    outcome = await ingestion_workflow.process_partner_upload(
+        db,
+        client_id=client_id,
+        file_id=file_id,
+        uploaded_by=uuid4(),
+    )
+
+    assert outcome.file_status == "PENDING_REVIEW"
+    schema_analyzer.assert_not_awaited()
+    issue_rows = db.add_all.call_args.args[0]
+    issue_types = [row.issue_type for row in issue_rows]
+    assert "SEMANTIC_MATCHER_ERROR" not in issue_types
+    assert "MISSING_COLUMN" in issue_types
+    summary_row = next(row for row in issue_rows if row.issue_type == "SCHEMA_CHANGE_SUMMARY")
+    assert "Missing column - **Phone**." in summary_row.explanation

@@ -1,89 +1,85 @@
 import React, { useEffect, useMemo, useState } from "react";
 import "./style.css";
+import { apiRequest } from "./api/client.js";
+import { AlertCircleIcon, CheckCircle2Icon, XIcon } from "./components/Icons.jsx";
+import Sidebar from "./components/Sidebar.jsx";
+import AuditPage from "./pages/AuditPage.jsx";
+import FilesPage from "./pages/FilesPage.jsx";
+import LoginPage from "./pages/LoginPage.jsx";
+import ReviewPage from "./pages/ReviewPage.jsx";
+import UsersPage from "./pages/UsersPage.jsx";
 
-const API = import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, "") ?? "http://127.0.0.1:8000";
-
-async function request(path, { token, ...options } = {}) {
-  const headers = new Headers(options.headers || {});
-  if (token) headers.set("Authorization", `Bearer ${token}`);
-  if (options.body && !(options.body instanceof FormData)) headers.set("Content-Type", "application/json");
-  const response = await fetch(`${API}${path}`, { ...options, headers });
-  const type = response.headers.get("content-type") || "";
-  const body = type.includes("application/json") ? await response.json() : await response.text();
-  if (!response.ok) {
-    const detail = typeof body === "object" ? body?.detail : body;
-    const error = new Error(detail || `Request failed (${response.status})`);
-    error.status = response.status;
-    throw error;
-  }
-  return body;
-}
-
-function Button({ children, variant = "primary", ...props }) {
-  return <button className={`button ${variant}`} {...props}>{children}</button>;
-}
-
-function HighlightedSummary({ text }) {
-  return text.split(/(\*\*[^*]+\*\*)/g).map((part, index) => {
-    if (part.startsWith("**") && part.endsWith("**")) {
-      return <mark className="schema-summary-highlight" key={index}>{part.slice(2, -2)}</mark>;
-    }
-    return part;
-  });
-}
+const TAB_TITLES = {
+  files: "Files & validation",
+  reviews: "Review queue",
+  users: "User management",
+  audit: "Audit trail",
+};
 
 export default function App() {
   const [token, setToken] = useState(() => sessionStorage.getItem("access_token") || "");
   const [user, setUser] = useState(() => JSON.parse(sessionStorage.getItem("user") || "null"));
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
   const [clients, setClients] = useState([]);
   const [clientId, setClientId] = useState("");
   const [files, setFiles] = useState([]);
   const [reviews, setReviews] = useState([]);
   const [users, setUsers] = useState([]);
-  const [userModalOpen, setUserModalOpen] = useState(false);
+  const [auditEvents, setAuditEvents] = useState([]);
   const [isAdmin, setIsAdmin] = useState(false);
   const [tab, setTab] = useState("files");
-  const [clientName, setClientName] = useState("");
-  const [clientPrefix, setClientPrefix] = useState("");
-  const [newUsername, setNewUsername] = useState("");
-  const [newEmail, setNewEmail] = useState("");
-  const [newPassword, setNewPassword] = useState("");
-  const [newRole, setNewRole] = useState("VIEWER");
-  const [upload, setUpload] = useState(null);
-  const [result, setResult] = useState(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [diagnostics, setDiagnostics] = useState(null);
   const [busy, setBusy] = useState(false);
 
-  const selectedClient = useMemo(() => clients.find(c => c.client_id === clientId), [clients, clientId]);
+  const selectedClient = useMemo(
+    () => clients.find((client) => client.client_id === clientId) || null,
+    [clients, clientId]
+  );
 
   function fail(err) {
     setError(err?.message || "Something went wrong.");
+    setDiagnostics(err?.diagnostics || null);
+    setNotice("");
+  }
+
+  function clearAlerts() {
+    setError("");
+    setDiagnostics(null);
     setNotice("");
   }
 
   async function loadClients(auth = token) {
-    const rows = await request("/clients", { token: auth });
+    const rows = await apiRequest("/clients", { token: auth });
     setClients(rows);
-    if (!clientId && rows.length) setClientId(rows[0].client_id);
+    if (!clientId && rows.length) {
+      setClientId(rows[0].client_id);
+    }
+    return rows;
   }
 
-  async function loadFiles(id = clientId) {
+  async function loadFiles(id = clientId, adminFlag = isAdmin) {
     if (!id) return;
-    const path = isAdmin ? `/files/admin?client_id=${encodeURIComponent(id)}` : `/files?client_id=${encodeURIComponent(id)}&limit=100`;
-    setFiles(await request(path, { token }));
+    const path = adminFlag
+      ? `/files/admin?client_id=${encodeURIComponent(id)}`
+      : `/files?client_id=${encodeURIComponent(id)}&limit=100`;
+    setFiles(await apiRequest(path, { token }));
   }
 
   async function loadReviews() {
-    setReviews(await request("/reviews", { token }));
+    setReviews(await apiRequest("/reviews", { token }));
   }
 
   async function loadUsers() {
-    const rows = await request("/users", { token });
+    const rows = await apiRequest("/users", { token });
     setUsers(rows);
     setIsAdmin(true);
+    return rows;
+  }
+
+  async function loadAuditEvents() {
+    const rows = await apiRequest("/reviews/audit?limit=150", { token });
+    setAuditEvents(rows);
     return rows;
   }
 
@@ -91,147 +87,130 @@ export default function App() {
     if (!token) return;
     loadClients().catch(fail);
     loadReviews().catch(() => {});
-    loadUsers().then(() => { if (clientId) loadFiles(clientId).catch(fail); }).catch(() => setIsAdmin(false));
+    loadUsers()
+      .then(() => {
+        loadAuditEvents().catch(() => {});
+        if (clientId) loadFiles(clientId, true).catch(fail);
+      })
+      .catch(() => setIsAdmin(false));
   }, [token]);
 
   useEffect(() => {
-    if (token && clientId) loadFiles(clientId).catch(fail);
-  }, [token, clientId]);
+    if (token && clientId) {
+      loadFiles(clientId, isAdmin).catch(fail);
+    }
+  }, [token, clientId, isAdmin]);
 
-  async function login(event) {
-    event.preventDefault(); setBusy(true); setError("");
+  async function handleLogin(email, password) {
+    setBusy(true);
+    clearAlerts();
     try {
-      const data = await request("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) });
+      const data = await apiRequest("/auth/login", {
+        method: "POST",
+        body: JSON.stringify({ email, password }),
+      });
       sessionStorage.setItem("access_token", data.access_token);
       sessionStorage.setItem("user", JSON.stringify(data.user));
-      setToken(data.access_token); setUser(data.user); setNotice(`Welcome, ${data.user.username}.`);
-    } catch (err) { fail(err); }
-    finally { setBusy(false); }
-  }
-
-  function logout() {
-    sessionStorage.removeItem("access_token"); sessionStorage.removeItem("user");
-    setToken(""); setUser(null); setClients([]); setFiles([]); setReviews([]); setUsers([]); setIsAdmin(false); setResult(null);
-  }
-
-  async function createClient(event) {
-    event.preventDefault(); setBusy(true); setError("");
-    try {
-      const client = await request("/clients", { token, method: "POST", body: JSON.stringify({ client_name: clientName, client_prefix: clientPrefix }) });
-      setClientName(""); setClientPrefix(""); setClientId(client.client_id);
-      await loadClients(); setNotice(`Client ${client.client_name} created.`);
-    } catch (err) { fail(err); }
-    finally { setBusy(false); }
-  }
-
-  async function createUser(event) {
-    event.preventDefault(); setBusy(true); setError("");
-    try {
-      const created = await request("/users", {
-        token,
-        method: "POST",
-        body: JSON.stringify({ username: newUsername, email: newEmail, password: newPassword, role: newRole }),
-      });
-      setUsers(current => [created, ...current]);
-      setNewUsername(""); setNewEmail(""); setNewPassword(""); setNewRole("VIEWER");
-      setUserModalOpen(false);
-      setNotice(`${created.role || newRole} account created for ${created.email}.`);
+      setToken(data.access_token);
+      setUser(data.user);
+      setNotice(`Welcome, ${data.user.username}.`);
     } catch (err) {
       fail(err);
-      const currentUsers = await loadUsers().catch(() => []);
-      const existing = currentUsers.find(item => item.email.trim().toLowerCase() === newEmail.trim().toLowerCase());
-      if (err.status === 409 && /username/i.test(err.message)) {
-        setError("That username is already in use. Choose a unique username.");
-      } else if (err.status === 409 && !existing) {
-        setError("The API returned an email conflict, but this email is absent from its Admin user list. Restart the backend and check its DATABASE_URL.");
-      }
+    } finally {
+      setBusy(false);
     }
-    finally { setBusy(false); }
   }
 
-  async function uploadFile(event) {
-    event.preventDefault();
-    if (!upload || !clientId) return;
-    setBusy(true); setError(""); setResult(null);
-    const formElement = event.currentTarget;
+  function handleLogout() {
+    sessionStorage.removeItem("access_token");
+    sessionStorage.removeItem("user");
+    setToken("");
+    setUser(null);
+    setClients([]);
+    setClientId("");
+    setFiles([]);
+    setReviews([]);
+    setUsers([]);
+    setAuditEvents([]);
+    setIsAdmin(false);
+    setTab("files");
+    clearAlerts();
+  }
+
+  async function handleCreateClient(clientName, clientPrefix) {
+    setBusy(true);
+    clearAlerts();
     try {
-      const form = new FormData(); form.append("client_id", clientId); form.append("content", upload);
-      const data = await request("/files", { token, method: "POST", body: form });
-      setResult(data); setUpload(null); formElement.reset();
-      await loadFiles();
+      const created = await apiRequest("/clients", {
+        token,
+        method: "POST",
+        body: JSON.stringify({ client_name: clientName, client_prefix: clientPrefix }),
+      });
+      setClientId(created.client_id);
+      await loadClients();
+      setNotice(`Client ${created.client_name} (${created.client_prefix}_) created.`);
+      return true;
+    } catch (err) {
+      fail(err);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleUploadFile(fileObj) {
+    if (!fileObj || !clientId) return false;
+    setBusy(true);
+    clearAlerts();
+    try {
+      const form = new FormData();
+      form.append("client_id", clientId);
+      form.append("content", fileObj);
+      const data = await apiRequest("/files", { token, method: "POST", body: form });
+      await Promise.all([
+        loadFiles(clientId, isAdmin),
+        loadReviews().catch(() => {}),
+        isAdmin ? loadAuditEvents().catch(() => {}) : Promise.resolve(),
+      ]);
       setNotice(data.message || "Upload complete.");
-    } catch (err) { fail(err); }
-    finally { setBusy(false); }
+      return true;
+    } catch (err) {
+      fail(err);
+      await Promise.all([
+        loadFiles(clientId, isAdmin).catch(() => {}),
+        isAdmin ? loadAuditEvents().catch(() => {}) : Promise.resolve(),
+      ]);
+      return false;
+    } finally {
+      setBusy(false);
+    }
   }
 
-  async function removeUser(account) {
-    if (!window.confirm(`Remove ${account.username} (${account.email})? They will no longer be able to sign in; their audit history will remain.`)) return;
-    setBusy(true); setError("");
+  async function handleDeleteFile(file) {
+    const confirmation = `Delete ${file.filename} from storage and remove its extracted rows? Same-structure file metadata will be removed; schema-defining metadata is preserved.`;
+    if (!window.confirm(confirmation)) return;
+    setBusy(true);
+    clearAlerts();
     try {
-      const updated = await request(`/users/${account.id}`, { token, method: "DELETE" });
-      setUsers(current => current.map(item => item.id === updated.id ? updated : item));
-      setNotice(`${updated.username} is now inactive.`);
-    } catch (err) { fail(err); await loadUsers().catch(() => {}); }
-    finally { setBusy(false); }
+      await apiRequest(
+        `/files/${file.file_id}?client_id=${encodeURIComponent(file.client_id)}`,
+        { token, method: "DELETE" }
+      );
+      setNotice(`Permanently deleted ${file.filename} from storage.`);
+      await Promise.all([
+        loadFiles(file.client_id, isAdmin),
+        isAdmin ? loadAuditEvents().catch(() => {}) : Promise.resolve(),
+      ]);
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(false);
+    }
   }
 
-  async function activateUser(account) {
-    setBusy(true); setError("");
-    try {
-      const updated = await request(`/users/${account.id}/status`, {
-        token, method: "PATCH", body: JSON.stringify({ is_active: true }),
-      });
-      setUsers(current => current.map(item => item.id === updated.id ? updated : item));
-      setNotice(`${updated.username} is active again.`);
-    } catch (err) { fail(err); }
-    finally { setBusy(false); }
-  }
-
-  async function changeUserRole(account, role) {
-    if (role === (account.roles?.[0] || "")) return;
-    setBusy(true); setError("");
-    try {
-      const updated = await request(`/users/${account.id}/role`, {
-        token, method: "PATCH", body: JSON.stringify({ role }),
-      });
-      setUsers(current => current.map(item => item.id === updated.id ? updated : item));
-      setNotice(`${updated.username}'s role is now ${role}.`);
-    } catch (err) { fail(err); await loadUsers().catch(() => {}); }
-    finally { setBusy(false); }
-  }
-
-  async function permanentlyDeleteUser(account) {
-    if (!window.confirm(`Permanently delete ${account.username} (${account.email})? The account will be removed. Review and audit history will remain without this user's account attribution.`)) return;
-    setBusy(true); setError("");
-    try {
-      await request(`/users/${account.id}/permanent`, { token, method: "DELETE" });
-      setUsers(current => current.filter(item => item.id !== account.id));
-      setNotice(`${account.username} was permanently deleted.`);
-    } catch (err) { fail(err); await loadUsers().catch(() => {}); }
-    finally { setBusy(false); }
-  }
-
-  async function deleteFile(file) {
-    const alreadyDeleted = file.file_status === "DELETED";
-    const confirmation = alreadyDeleted
-      ? `Permanently purge any remaining stored versions of ${file.filename}?`
-      : `Delete ${file.filename} from storage and remove its extracted rows? The database metadata and audit history will remain.`;
-    const confirmed = window.confirm(confirmation);
-    if (!confirmed) return;
-    setBusy(true); setError("");
-    try {
-      await request(`/files/${file.file_id}?client_id=${encodeURIComponent(file.client_id)}`, { token, method: "DELETE" });
-      setNotice(alreadyDeleted
-        ? `Purged remaining stored versions of ${file.filename}.`
-        : `Deleted ${file.filename} from storage.`);
-      if (result?.file_id === file.file_id) setResult(null);
-      await loadFiles(file.client_id);
-    } catch (err) { fail(err); }
-    finally { setBusy(false); }
-  }
-
-  async function decide(review, decision) {
-    setBusy(true); setError("");
+  async function handleDecideReview(review, decision, reason, transformations) {
+    setBusy(true);
+    clearAlerts();
     try {
       const body = {
         review_id: review.review_id,
@@ -241,103 +220,334 @@ export default function App() {
         standard_version_id: review.standard_version_id,
         expected_current_file_id: review.expected_current_file_id,
         decision,
-        decision_reason: decision === "APPROVED" ? "Approved in the review workspace." : "Rejected in the review workspace.",
+        decision_reason:
+          reason?.trim() ||
+          (decision === "APPROVED"
+            ? "Approved in the review workspace."
+            : "Rejected in the review workspace."),
+        ...(decision === "APPROVED" && transformations
+          ? { transformations }
+          : {}),
       };
-      const data = await request(`/reviews/${review.review_id}/decision`, { token, method: "POST", body: JSON.stringify(body) });
-      setResult(data);
-      setNotice(decision === "REJECTED"
-        ? "Changes rejected. This file will not be processed."
-        : "Changes accepted. The updated schema was saved and the file was processed.");
-      await loadReviews();
-      if (review.client_id === clientId) await loadFiles();
-    } catch (err) { fail(err); }
-    finally { setBusy(false); }
+      await apiRequest(`/reviews/${review.review_id}/decision`, {
+        token,
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      setNotice(
+        decision === "REJECTED"
+          ? "Changes rejected. The uploaded file was removed from storage."
+          : "Changes accepted. The client schema and column transformations were saved and the file was processed."
+      );
+      await Promise.all([
+        loadReviews(),
+        review.client_id === clientId ? loadFiles(clientId, isAdmin) : Promise.resolve(),
+        isAdmin ? loadAuditEvents().catch(() => {}) : Promise.resolve(),
+      ]);
+      return true;
+    } catch (err) {
+      fail(err);
+      return false;
+    } finally {
+      setBusy(false);
+    }
   }
 
-  if (!token) return (
-    <main className="login-page">
-      <section className="login-card">
-        <div className="brand-mark">F</div>
-        <p className="eyebrow">FILE MANAGER</p>
-        <h1>Welcome back</h1>
-        <p className="muted">Sign in to manage client files and validation reviews.</p>
-        {error && <div className="alert error">{error}</div>}
-        <form onSubmit={login} className="stack">
-          <label>Email<input type="email" autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} required /></label>
-          <label>Password<input type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required /></label>
-          <Button disabled={busy}>{busy ? "Signing in" : "Sign in"}</Button>
-        </form>
-        <p className="tiny muted login-foot">Accounts are created by an administrator.</p>
-      </section>
-    </main>
-  );
+  async function handleRetryActivate(review) {
+    setBusy(true);
+    clearAlerts();
+    try {
+      await apiRequest(`/reviews/${review.review_id}/activate`, {
+        token,
+        method: "POST",
+      });
+      setNotice("Activation succeeded and the file was processed.");
+      await Promise.all([
+        loadReviews(),
+        review.client_id === clientId ? loadFiles(clientId, isAdmin) : Promise.resolve(),
+      ]);
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCreateUser({ username, email, role, password }) {
+    setBusy(true);
+    clearAlerts();
+    try {
+      const created = await apiRequest("/users", {
+        token,
+        method: "POST",
+        body: JSON.stringify({ username, email, role, password }),
+      });
+      setUsers((prev) => [created, ...prev]);
+      setNotice(`${role} account created for ${created.email}.`);
+      return true;
+    } catch (err) {
+      fail(err);
+      const currentUsers = await loadUsers().catch(() => []);
+      const existing = currentUsers.find(
+        (item) => item.email.trim().toLowerCase() === email.trim().toLowerCase()
+      );
+      if (err.status === 409 && /username/i.test(err.message)) {
+        setError("That username is already in use. Choose a unique username.");
+      } else if (err.status === 409 && !existing) {
+        setError(
+          "The API returned an email conflict, but this email is absent from the Admin directory. Restart the backend and check its DATABASE_URL."
+        );
+      }
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleChangeUserRole(account, role) {
+    if (role === (account.roles?.[0] || "")) return;
+    setBusy(true);
+    clearAlerts();
+    try {
+      const updated = await apiRequest(`/users/${account.id}/role`, {
+        token,
+        method: "PATCH",
+        body: JSON.stringify({ role }),
+      });
+      setUsers((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      setNotice(`${updated.username}'s role is now ${role}.`);
+    } catch (err) {
+      fail(err);
+      await loadUsers().catch(() => {});
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleActivateUser(account) {
+    setBusy(true);
+    clearAlerts();
+    try {
+      const updated = await apiRequest(`/users/${account.id}/status`, {
+        token,
+        method: "PATCH",
+        body: JSON.stringify({ is_active: true }),
+      });
+      setUsers((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      setNotice(`${updated.username} is active again.`);
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeactivateUser(account) {
+    if (
+      !window.confirm(
+        `Deactivate ${account.username} (${account.email})? They will no longer be able to sign in; audit history will remain.`
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    clearAlerts();
+    try {
+      const updated = await apiRequest(`/users/${account.id}`, {
+        token,
+        method: "DELETE",
+      });
+      setUsers((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      setNotice(`${updated.username} is now inactive.`);
+    } catch (err) {
+      fail(err);
+      await loadUsers().catch(() => {});
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePermanentDeleteUser(account) {
+    if (
+      !window.confirm(
+        `Permanently delete ${account.username} (${account.email})? Review and audit history will remain without this user's attribution.`
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    clearAlerts();
+    try {
+      await apiRequest(`/users/${account.id}/permanent`, {
+        token,
+        method: "DELETE",
+      });
+      setUsers((prev) => prev.filter((item) => item.id !== account.id));
+      setNotice(`${account.username} was permanently deleted.`);
+    } catch (err) {
+      fail(err);
+      await loadUsers().catch(() => {});
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!token) {
+    return <LoginPage onLogin={handleLogin} busy={busy} error={error} />;
+  }
+
+  const pendingReviewCount = reviews.filter(
+    (item) => item.review_status === "PENDING_REVIEW"
+  ).length;
 
   return (
     <div className="app-shell">
-      <aside className="sidebar">
-        <a className="brand" href="#top"><span className="brand-mark small">F</span><span>File Manager<small>CLIENT WORKSPACE</small></span></a>
-        <div className="side-label">WORKSPACE</div>
-        <button className={`nav-item ${tab === "files" ? "active" : ""}`} onClick={() => setTab("files")}><span>?</span> Files & validation</button>
-        <button className={`nav-item ${tab === "reviews" ? "active" : ""}`} onClick={() => { setTab("reviews"); loadReviews().catch(fail); }}><span>R</span> Review queue <b>{reviews.length}</b></button>
-        {isAdmin && <button className={`nav-item ${tab === "users" ? "active" : ""}`} onClick={() => { setTab("users"); loadUsers().catch(fail); }}><span>U</span> User management <b>{users.length}</b></button>}
-        <div className="side-bottom"><span className="avatar">{user?.username?.[0]?.toUpperCase() || "U"}</span><span className="user-meta"><strong>{user?.username}</strong><small>{user?.email}</small></span><button className="logout" onClick={logout} title="Sign out">?</button></div>
-      </aside>
+      <Sidebar
+        tab={tab}
+        onSelectTab={(nextTab) => {
+          setTab(nextTab);
+          clearAlerts();
+          if (nextTab === "reviews") loadReviews().catch(fail);
+          if (nextTab === "users") loadUsers().catch(fail);
+          if (nextTab === "audit") loadAuditEvents().catch(fail);
+        }}
+        pendingReviewCount={pendingReviewCount}
+        isAdmin={isAdmin}
+        user={user}
+        onLogout={handleLogout}
+      />
 
-      <main className="main-area" id="top">
-        <header className="topbar"><div><span className="crumb">Workspace</span><span className="slash">/</span><strong>{tab === "files" ? "Files & validation" : tab === "reviews" ? "Review queue" : "User management"}</strong></div><span className="secure-pill"><i /> Secure session</span></header>
-        <div className="content-wrap">
-          {error && <div className="alert error" role="alert"><span>{error}</span><button onClick={() => setError("")}></button></div>}
-          {notice && <div className="alert success" role="status"><span>{notice}</span><button onClick={() => setNotice("")}></button></div>}
-
-          {tab === "files" ? <>
-            <section className="page-heading"><div><p className="eyebrow">CLIENT OPERATIONS</p><h1>Files & validation</h1><p className="muted">Upload standards and submissions, then review validation results.</p></div><Button variant="subtle" onClick={() => { loadClients().catch(fail); loadFiles().catch(fail); }}>? Refresh</Button></section>
-            <section className="panel client-panel">
-              <div className="panel-heading"><div><h2>Client workspace</h2><p>Select the client whose files you want to manage.</p></div><span className="step-badge">01</span></div>
-              <div className="client-row"><label className="grow">Active client<select value={clientId} onChange={e => setClientId(e.target.value)}><option value="">Choose a client</option>{clients.map(c => <option key={c.client_id} value={c.client_id}>{c.client_name}  {c.client_prefix}</option>)}</select></label><div className="client-id"><span>CLIENT ID</span><code>{clientId || ""}</code></div></div>
-              <details className="create-client"><summary>+ Create a client</summary><form onSubmit={createClient} className="create-grid"><label>Client name<input value={clientName} onChange={e => setClientName(e.target.value)} required maxLength={150} placeholder="Example Client" /></label><label>Unique prefix<input value={clientPrefix} onChange={e => setClientPrefix(e.target.value.toUpperCase())} required maxLength={30} placeholder="EXAMPLE" /></label><Button disabled={busy}>Create client</Button></form></details>
-            </section>
-
-            <div className="two-col">
-              <section className="panel upload-panel"><div className="panel-heading"><div><h2>Upload partner data</h2><p>Upload a CSV or Excel workbook. The filename must start with {selectedClient?.client_prefix || "the client prefix"}_. Matching structures are processed automatically; column changes go to review.</p></div><span className="step-badge">02</span></div>
-                <form onSubmit={uploadFile} className="stack">
-                  <label className="file-drop"><span className="upload-icon">?</span><strong>{upload?.name || "Choose a CSV or Excel file"}</strong><small>CSV or XLSX  up to configured upload limit</small><input type="file" accept=".csv,.xlsx" onChange={e => setUpload(e.target.files?.[0] || null)} required /></label>
-                  <Button disabled={busy || !clientId || !upload}>{busy ? "Working" : "Upload file"}</Button>
-                </form>
-              </section>
-              <section className="panel result-panel"><div className="panel-heading"><div><h2>Latest result</h2><p>Upload, validation, activation, or review response.</p></div><span className="result-dot" /></div>
-                {result ? <pre className="result-json">{JSON.stringify(result, null, 2)}</pre> : <div className="empty-state compact"><span>?</span><strong>No result yet</strong><p>Actions and validation findings will appear here.</p></div>}
-              </section>
+      <main className="main-workspace">
+        <header className="topbar">
+          <div className="topbar-inner">
+            <div className="breadcrumbs">
+              <span>File Manager</span>
+              <span style={{ color: "var(--text-muted)" }}>/</span>
+              <strong>{TAB_TITLES[tab]}</strong>
             </div>
+            <div className="session-pill">
+              <span className="session-dot" aria-hidden="true" />
+              <span>
+                {isAdmin ? "Admin" : user?.username || "Session"} · {user?.email}
+              </span>
+            </div>
+          </div>
+        </header>
 
-            <section className="panel files-panel"><div className="panel-heading"><div><h2>Client files</h2><p>{selectedClient ? `Files saved for ${selectedClient.client_name}.` : "Choose a client to view files."}</p></div><span className="count-pill">{files.length} files</span></div>
-              {!clientId ? <div className="empty-state"><span>?</span><strong>Select a client</strong><p>Choose or create a client to get started.</p></div> : files.length === 0 ? <div className="empty-state"><span>?</span><strong>No processed files yet</strong><p>Upload partner data. Files with column changes appear in the review queue.</p></div> : <div className="table-scroll"><table><thead><tr><th>File</th><th>Status</th><th>Uploaded</th><th>Actions</th></tr></thead><tbody>{files.map(f => <tr key={f.file_id}><td><div className="file-name"><span className="file-icon">{f.file_format === "CSV" ? "CSV" : "XLS"}</span><span><strong>{f.filename}</strong><small>{f.file_id.slice(0, 8)}</small></span></div></td><td>{f.file_status}</td><td>{new Date(f.uploaded_at).toLocaleString()}</td><td><div className="row-actions">{isAdmin && <Button variant="small danger" disabled={busy} onClick={() => deleteFile(f)}>{f.file_status === "DELETED" ? "Purge stored versions" : "Delete"}</Button>}{f.file_status !== "DELETED" && <a className="text-link" href={`${API}/files/${f.file_id}/download?client_id=${encodeURIComponent(clientId)}`} onClick={async e => { e.preventDefault(); try { const response = await fetch(`${API}/files/${f.file_id}/download?client_id=${encodeURIComponent(clientId)}`, { headers: { Authorization: `Bearer ${token}` } }); if (!response.ok) throw new Error("Download failed"); const blob = await response.blob(); const url = URL.createObjectURL(blob); const link = document.createElement("a"); link.href = url; link.download = f.filename; link.click(); URL.revokeObjectURL(url); } catch (err) { fail(err); } }}>Download</a>}</div></td></tr>)}</tbody></table></div>}
-            </section>
-          </> : tab === "reviews" ? <>
-            <section className="page-heading"><div><p className="eyebrow">QUALITY CONTROL</p><h1>Review queue</h1><p className="muted">Review column changes before they are accepted and processed.</p></div><Button variant="subtle" onClick={() => loadReviews().catch(fail)}>Refresh</Button></section>
-            <section className="panel files-panel"><div className="panel-heading"><div><h2>Column changes to review</h2><p>Accept changes to update this client’s schema and process the file, or reject to leave it unprocessed.</p></div><span className="count-pill">{reviews.length} items</span></div>
-              {reviews.length === 0 ? <div className="empty-state"><span>?</span><strong>No column changes to review</strong><p>New files with an accepted structure are processed automatically.</p></div> : <div className="review-list">{reviews.map(r => {
-                const summary = r.issues.find(issue => issue.issue_type === "SCHEMA_CHANGE_SUMMARY");
-                return <article className="review-card" key={r.review_id}><div className="review-icon">?</div><div className="review-info"><div className="review-title"><strong>{r.filename || `File ${r.file_id.slice(0, 8)}`}</strong><span className={`status-tag ${r.review_status.toLowerCase()}`}>{r.review_status.replaceAll("_", " ")}</span></div><p>Client <code>{r.client_id.slice(0, 8)}</code></p>{summary ? <p className="schema-change-summary"><HighlightedSummary text={summary.explanation} /></p> : <div className="review-changes">{r.issues.map(issue => <div className="review-change" key={issue.issue_id}><strong>{issue.issue_type.replaceAll("_", " ")}</strong><p>{issue.explanation}</p></div>)}</div>}<small>Uploaded {new Date(r.created_at).toLocaleString()}</small></div>{r.review_status === "PENDING_REVIEW" && <div className="review-actions"><Button variant="reject" disabled={busy} onClick={() => decide(r, "REJECTED")}>Reject file</Button><Button disabled={busy} onClick={() => decide(r, "APPROVED")}>Accept changes & process</Button></div>}</article>;
-              })}</div>}
-            </section>
-          </> : <>
-            <section className="page-heading"><div><p className="eyebrow">ADMINISTRATION</p><h1>User management</h1><p className="muted">Manage account status and roles, and create users.</p></div><div className="row-actions"><Button onClick={() => { setError(""); setUserModalOpen(true); }}>Add user</Button><Button variant="subtle" onClick={() => loadUsers().catch(fail)}>Refresh</Button></div></section>
-            {userModalOpen && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !busy) setUserModalOpen(false); }}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="add-user-title"><div className="modal-head"><div><h2 id="add-user-title">Add a user</h2><p>The password is stored as a secure hash and is never shown in the directory.</p></div><button className="modal-close" type="button" aria-label="Close" disabled={busy} onClick={() => setUserModalOpen(false)}>X</button></div>
-              <form onSubmit={createUser} className="user-create-grid">
-                <label>Username<input value={newUsername} onChange={e => { setNewUsername(e.target.value); setError(""); }} maxLength={100} required /></label>
-                <label>Email<input type="email" value={newEmail} onChange={e => { setNewEmail(e.target.value); setError(""); }} maxLength={255} required /></label>
-                <label>Role<select value={newRole} onChange={e => { setNewRole(e.target.value); setError(""); }}><option value="VIEWER">Viewer</option><option value="REVIEWER">Reviewer</option><option value="ADMIN">Admin</option></select></label>
-                <label>Temporary password<input type="password" autoComplete="new-password" minLength={12} maxLength={128} value={newPassword} onChange={e => { setNewPassword(e.target.value); setError(""); }} required /></label>
-                <div className="modal-actions"><Button type="button" variant="subtle" disabled={busy} onClick={() => setUserModalOpen(false)}>Cancel</Button><Button disabled={busy || newPassword.length < 12}>{busy ? "Creating" : "Create user"}</Button></div>
-              </form>
-              <p className="tiny muted">Choose a username not already in use. Use a unique password of at least 12 characters and share it securely with the user.</p>
-            </section></div>}
-            <section className="panel files-panel"><div className="panel-heading"><div><h2>Users</h2><p>Administrator access is limited to this page and its API endpoints.</p></div><span className="count-pill">{users.length} accounts</span></div>
-              {users.length === 0 ? <div className="empty-state"><strong>No users found</strong></div> : <div className="table-scroll"><table><thead><tr><th>USER</th><th>EMAIL</th><th>ROLE</th><th>STATUS</th><th>CREATED</th><th>ACTIONS</th></tr></thead><tbody>{users.map(u => { const selectedRole = u.roles?.includes("ADMIN") ? "ADMIN" : u.roles?.includes("REVIEWER") ? "REVIEWER" : "VIEWER"; return <tr key={u.id}><td><strong>{u.username}</strong></td><td>{u.email}</td><td><select aria-label={`Role for ${u.username}`} value={selectedRole} disabled={busy || u.id === user?.id} onChange={event => changeUserRole(u, event.target.value)}><option value="VIEWER">Viewer</option><option value="REVIEWER">Reviewer</option><option value="ADMIN">Admin</option></select></td><td>{u.is_active ? <span className="active-label">Active</span> : <Button variant="small" disabled={busy || u.id === user?.id} onClick={() => activateUser(u)}>Inactive - Activate</Button>}</td><td>{new Date(u.created_at).toLocaleString()}</td><td><div className="row-actions">{u.id === user?.id ? <span>Current account</span> : <><Button variant="small danger" disabled={busy || !u.is_active} onClick={() => removeUser(u)}>Deactivate</Button><Button variant="small danger" disabled={busy} onClick={() => permanentlyDeleteUser(u)}>Delete permanently</Button></>}</div></td></tr>; })}</tbody></table></div>}
-            </section>
-          </>}
-          <footer className="footer">Client File Validation <span></span> Private file storage</footer>
+        <div className="workspace-content">
+          {error && (
+            <div className="alert alert-error" role="alert">
+              <div className="alert-body">
+                <AlertCircleIcon size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                <div>
+                  <div>{error}</div>
+                  {diagnostics?.candidates?.length > 0 && (
+                    <ul className="diagnostics-list">
+                      {diagnostics.candidates.slice(0, 4).map((candidate, idx) => (
+                        <li key={idx}>
+                          <span className="mono">
+                            {candidate.sheet_name ? `${candidate.sheet_name} ` : ""}
+                            {candidate.cell_range}
+                          </span>
+                          {candidate.reason ? ` — ${candidate.reason}` : ""}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn-ghost"
+                aria-label="Dismiss error"
+                onClick={() => {
+                  setError("");
+                  setDiagnostics(null);
+                }}
+              >
+                <XIcon size={14} />
+              </button>
+            </div>
+          )}
+
+          {notice && (
+            <div className="alert alert-success" role="status">
+              <div className="alert-body">
+                <CheckCircle2Icon size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>{notice}</span>
+              </div>
+              <button
+                type="button"
+                className="btn-ghost"
+                aria-label="Dismiss notice"
+                onClick={() => setNotice("")}
+              >
+                <XIcon size={14} />
+              </button>
+            </div>
+          )}
+
+          {tab === "files" && (
+            <FilesPage
+              token={token}
+              clients={clients}
+              clientId={clientId}
+              onSelectClient={setClientId}
+              selectedClient={selectedClient}
+              files={files}
+              isAdmin={isAdmin}
+              busy={busy}
+              onCreateClient={handleCreateClient}
+              onUploadFile={handleUploadFile}
+              onDeleteFile={handleDeleteFile}
+              onRefresh={() => {
+                loadClients().catch(fail);
+                if (clientId) loadFiles(clientId, isAdmin).catch(fail);
+              }}
+              onError={fail}
+            />
+          )}
+
+          {tab === "reviews" && (
+            <ReviewPage
+              token={token}
+              clients={clients}
+              reviews={reviews}
+              busy={busy}
+              onDecide={handleDecideReview}
+              onRetryActivate={handleRetryActivate}
+              onRefresh={() => loadReviews().catch(fail)}
+            />
+          )}
+
+          {tab === "users" && isAdmin && (
+            <UsersPage
+              currentUser={user}
+              users={users}
+              busy={busy}
+              onCreateUser={handleCreateUser}
+              onChangeRole={handleChangeUserRole}
+              onActivateUser={handleActivateUser}
+              onDeactivateUser={handleDeactivateUser}
+              onPermanentDeleteUser={handlePermanentDeleteUser}
+              onRefresh={() => loadUsers().catch(fail)}
+            />
+          )}
+
+          {tab === "audit" && isAdmin && (
+            <AuditPage
+              clients={clients}
+              events={auditEvents}
+              busy={busy}
+              onRefresh={() => loadAuditEvents().catch(fail)}
+            />
+          )}
         </div>
+
+        <footer className="workspace-footer">
+          <span>Client File Validation Workspace</span>
+          <span>Private bucket storage &amp; append-only audit log</span>
+        </footer>
       </main>
     </div>
   );

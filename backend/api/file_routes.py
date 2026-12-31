@@ -1,6 +1,7 @@
 """Authenticated upload, metadata, version history, and download endpoints."""
 
 import asyncio
+import logging
 from urllib.parse import quote
 from uuid import UUID
 
@@ -8,7 +9,7 @@ from fastapi import APIRouter, Depends, File as UploadFileParam, Form, HTTPExcep
 from fastapi.concurrency import iterate_in_threadpool
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.access_control.permissions import require_permission
@@ -26,11 +27,13 @@ from backend.core.exceptions import (
 from backend.audit.audit_service import record_audit_event
 from backend.database.models.client_current_standard import ClientCurrentStandard
 from backend.database.models.client_records import ClientRecord
+from backend.database.models.client_schemas import ClientSchema
 from backend.database.models.current_standard_files import CurrentStandardFile
 from backend.database.models.files import File
 from backend.database.models.logical_files import LogicalFile, LogicalFileVersion
 from backend.database.models.reviews import Review
 from backend.database.models.standard_file_versions import StandardFileVersion
+from backend.database.models.validation_runs import ValidationRun
 from backend.file_management.storage import get_storage
 from backend.database.session import get_db
 from backend.file_management.retrieval import get_file, list_files
@@ -41,6 +44,52 @@ from backend.validation.extractor import AmbiguousFileExtractionError
 
 
 router = APIRouter(prefix="/files", tags=["files"])
+logger = logging.getLogger(__name__)
+
+
+async def _cleanup_rejected_upload(
+    db: AsyncSession,
+    *,
+    client_id: UUID,
+    file_id: UUID,
+    filename: str,
+    storage_key: str,
+    actor_user_id: UUID,
+    reason: str,
+) -> None:
+    """Delete the newly uploaded bucket object when upload processing rejects or fails."""
+    deleted = False
+    try:
+        await asyncio.to_thread(get_storage().delete, storage_key)
+        deleted = True
+    except Exception:
+        logger.exception(
+            "Could not remove rejected upload from storage; file_id=%s",
+            file_id,
+        )
+
+    row = await db.get(File, file_id)
+    if row is not None:
+        row.file_status = "FAILED"
+    logical_version = await db.scalar(select(LogicalFileVersion).where(
+        LogicalFileVersion.file_id == file_id,
+    ))
+    if logical_version is not None and logical_version.status == "PENDING":
+        logical_version.status = "REJECTED"
+    await record_audit_event(
+        db,
+        actor_user_id=actor_user_id,
+        client_id=client_id,
+        action="file.upload_rejected",
+        entity_type="file",
+        entity_id=file_id,
+        details={
+            "filename": filename,
+            "reason": reason,
+            "storage_object_deleted": deleted,
+        },
+    )
+    await db.commit()
 
 
 def _metadata(file: File) -> FileMetadata:
@@ -91,34 +140,53 @@ async def upload_client_file(
             is_duplicate=True,
             message="This file already exists. Its rows were not ingested again.",
         )
+    actor_user_id = user.id
+    uploaded_file_id = outcome.file.file_id
+    uploaded_client_id = outcome.file.client_id
+    uploaded_filename = outcome.file.filename
+    uploaded_storage_key = outcome.file.storage_key
     try:
         processing = await process_partner_upload(
             db,
             client_id=client_id,
-            file_id=outcome.file.file_id,
-            uploaded_by=user.id,
+            file_id=uploaded_file_id,
+            uploaded_by=actor_user_id,
         )
     except AmbiguousFileExtractionError as exc:
         await db.rollback()
+        await _cleanup_rejected_upload(
+            db,
+            client_id=client_id,
+            file_id=uploaded_file_id,
+            filename=uploaded_filename,
+            storage_key=uploaded_storage_key,
+            actor_user_id=actor_user_id,
+            reason="ambiguous_extraction",
+        )
         detail = exc.as_detail()
-        detail["file_id"] = str(outcome.file.file_id)
+        detail["file_id"] = str(uploaded_file_id)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=detail,
         ) from exc
     except Exception as exc:
         await db.rollback()
-        row = await db.get(File, outcome.file.file_id)
-        if row is not None:
-            row.file_status = "FAILED"
-            await db.commit()
+        await _cleanup_rejected_upload(
+            db,
+            client_id=client_id,
+            file_id=uploaded_file_id,
+            filename=uploaded_filename,
+            storage_key=uploaded_storage_key,
+            actor_user_id=actor_user_id,
+            reason=type(exc).__name__,
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="The file was uploaded, but processing failed. Please retry or contact an administrator.",
+            detail="The file was uploaded, but processing failed. The stored copy was removed; please retry or contact an administrator.",
         ) from exc
     return FileUploadResult(
-        file_id=outcome.file.file_id, client_id=outcome.file.client_id,
-        filename=outcome.file.filename,
+        file_id=uploaded_file_id, client_id=uploaded_client_id,
+        filename=uploaded_filename,
         file_status=processing.file_status,
         record_count=processing.record_count,
         review_id=processing.review_id,
@@ -243,6 +311,9 @@ async def delete_client_file(
     if row.file_status == "DELETED":
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
+    actor_user_id = admin.id
+    deleted_filename = row.filename
+
     logical_version = await db.scalar(select(LogicalFileVersion).where(
         LogicalFileVersion.file_id == file_id,
     ).with_for_update())
@@ -268,15 +339,68 @@ async def delete_client_file(
             await db.delete(mirror)
 
     await db.execute(delete(ClientRecord).where(ClientRecord.file_id == file_id))
-    row.file_status = "DELETED"
+
+    is_active_schema_source = await db.scalar(select(ClientSchema.client_id).where(
+        ClientSchema.source_file_id == file_id,
+    ).limit(1)) is not None
+    has_validation_or_review = (
+        await db.scalar(select(ValidationRun.validation_run_id).where(
+            ValidationRun.file_id == file_id,
+        ).limit(1)) is not None
+        or await db.scalar(select(Review.review_id).where(
+            Review.file_id == file_id,
+        ).limit(1)) is not None
+    )
+    has_active_snapshot_ref = await db.scalar(select(Review.review_id).where(
+        Review.expected_current_file_id == file_id,
+        Review.status.in_((
+            "PENDING_REVIEW",
+            "APPROVED_PENDING_ACTIVATION",
+            "ACTIVATION_FAILED",
+        )),
+    ).limit(1)) is not None
+
+    can_hard_delete_metadata = (
+        not is_active_schema_source
+        and standard_version is None
+        and not has_validation_or_review
+        and not has_active_snapshot_ref
+    )
+
+    if can_hard_delete_metadata:
+        await db.execute(
+            update(Review)
+            .where(Review.expected_current_file_id == file_id)
+            .values(expected_current_file_id=None)
+        )
+        if logical_version is not None:
+            logical_id = logical_version.logical_file_id
+            await db.delete(logical_version)
+            await db.flush()
+            remaining_versions = await db.scalar(select(func.count(LogicalFileVersion.logical_file_version_id)).where(
+                LogicalFileVersion.logical_file_id == logical_id,
+            ))
+            if remaining_versions == 0:
+                logical_row = await db.get(LogicalFile, logical_id)
+                if logical_row is not None:
+                    await db.delete(logical_row)
+                    await db.flush()
+        await db.delete(row)
+    else:
+        row.file_status = "DELETED"
+
     await record_audit_event(
         db,
-        actor_user_id=admin.id,
+        actor_user_id=actor_user_id,
         client_id=client_id,
         action="file.deleted",
         entity_type="file",
         entity_id=file_id,
-        details={"filename": row.filename, "storage_object_deleted": True},
+        details={
+            "filename": deleted_filename,
+            "storage_object_deleted": True,
+            "metadata_deleted": can_hard_delete_metadata,
+        },
     )
     try:
         await db.commit()

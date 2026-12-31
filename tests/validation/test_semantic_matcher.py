@@ -329,3 +329,72 @@ async def test_ingestion_analysis_rejects_reusing_an_exact_name_match():
 
     with pytest.raises(ValueError, match="reuse exact-name"):
         await analyze_ingestion_schema(previous, uploaded, llm=mock_llm)
+
+
+def test_does_not_pair_unmatched_column_with_exact_match_column():
+    standard = make_schema(
+        "MK",
+        [
+            ("Customer_ID", "string"),
+            ("Customer_Name", "string"),
+            ("Phone", "integer"),
+            ("City", "string"),
+        ],
+    )
+    uploaded = make_schema(
+        "MK",
+        [
+            ("Customer_ID", "string"),
+            ("Full_Name", "string"),
+            ("Phone", "integer"),
+            ("City", "string"),
+        ],
+    )
+
+    assert _find_candidate_pairs(standard, uploaded, similarity_threshold=0.60) == []
+
+
+@pytest.mark.asyncio
+async def test_ingestion_analysis_allows_duplicate_headers_matching_same_previous_column():
+    previous = make_schema("MK", [("Customer_Name", "string")])
+    uploaded = make_schema("MK", [("Name", "string"), ("Name [2]", "string")])
+    structured_llm = MagicMock()
+    structured_llm.ainvoke = AsyncMock(return_value=IngestionSchemaAnalysis(
+        semantic_matches=[
+            SchemaColumnMatch(previous_column="Customer_Name", uploaded_column="Name"),
+            SchemaColumnMatch(previous_column="Customer_Name", uploaded_column="Name [2]"),
+        ],
+        summary="**Customer_Name** is semantically equivalent to **Name** and **Name [2]**.",
+    ))
+    mock_llm = MagicMock()
+    mock_llm.with_structured_output.return_value = structured_llm
+
+    result = await analyze_ingestion_schema(previous, uploaded, llm=mock_llm)
+
+    assert [pair.uploaded_column for pair in result.semantic_matches] == [
+        "Name",
+        "Name [2]",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_ingestion_analysis_allows_previous_duplicate_headers_matching_uploaded_column():
+    previous = make_schema("MK", [("Name", "string"), ("Name [2]", "string")])
+    uploaded = make_schema("MK", [("Customer_Name", "string")])
+    structured_llm = MagicMock()
+    structured_llm.ainvoke = AsyncMock(return_value=IngestionSchemaAnalysis(
+        semantic_matches=[
+            SchemaColumnMatch(previous_column="Name", uploaded_column="Customer_Name"),
+            SchemaColumnMatch(previous_column="Name [2]", uploaded_column="Customer_Name"),
+        ],
+        summary="**Name** and **Name [2]** are semantically equivalent to **Customer_Name**.",
+    ))
+    mock_llm = MagicMock()
+    mock_llm.with_structured_output.return_value = structured_llm
+
+    result = await analyze_ingestion_schema(previous, uploaded, llm=mock_llm)
+
+    assert [pair.previous_column for pair in result.semantic_matches] == [
+        "Name",
+        "Name [2]",
+    ]

@@ -27,6 +27,7 @@ class Review(Base):
     expected_current_file_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("files.file_id", ondelete="RESTRICT"), nullable=True)
     expected_schema_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     proposed_schema: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    proposed_transformations: Mapped[dict[str, str] | None] = mapped_column(JSONB, nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING_REVIEW")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))

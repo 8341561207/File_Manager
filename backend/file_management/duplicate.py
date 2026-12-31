@@ -5,7 +5,10 @@ from backend.database.models.files import File
 
 async def find_duplicate(db: AsyncSession, file_hash: str, *, client_id=None,
                          file_type: str | None = None) -> File | None:
-    query = select(File).where(File.file_hash == file_hash, File.file_status != "DELETED")
+    query = select(File).where(
+        File.file_hash == file_hash,
+        File.file_status.notin_(("DELETED", "REJECTED", "FAILED")),
+    )
     if client_id is not None:
         query = query.where(File.client_id == client_id)
     if file_type is not None:

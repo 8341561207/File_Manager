@@ -1,6 +1,7 @@
 """Shared review and approval contracts."""
 
 from datetime import datetime
+from typing import Any
 from pydantic import Field
 
 from backend.contracts.common import (
@@ -20,6 +21,8 @@ class ReviewItem(SharedContract):
     review_id: EntityId
     validation_run_id: EntityId
     client_id: EntityId
+    client_name: str | None = None
+    client_prefix: str | None = None
     file_id: EntityId
     standard_version_id: EntityId | None = None
     filename: str | None = None
@@ -44,6 +47,7 @@ class ReviewDecisionRequest(SharedContract):
 
     decision: ReviewDecisionType
     decision_reason: str | None = None
+    transformations: dict[str, str] | None = None
 
 
 class ReviewDecisionResponse(SharedContract):
@@ -64,3 +68,24 @@ class ReviewDecisionResponse(SharedContract):
     decision_reason: str | None = None
     reviewed_by: EntityId | None = None
     reviewed_at: datetime
+
+
+class TransformationOption(SharedContract):
+    """Supported column transformation option."""
+
+    id: str
+    label: str
+    description: str
+
+
+class ReviewPreviewResponse(SharedContract):
+    """First five extracted records and transformation metadata for a review."""
+
+    contract_version: str = "1.0"
+
+    review_id: EntityId
+    columns: list[str] = Field(default_factory=list)
+    records: list[dict[str, Any]] = Field(default_factory=list)
+    total_rows: int = 0
+    stored_transformations: dict[str, str] = Field(default_factory=dict)
+    available_transformations: list[TransformationOption] = Field(default_factory=list)
