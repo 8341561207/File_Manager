@@ -9,7 +9,9 @@ import pytest
 from backend.validation.extractor import AmbiguousFileExtractionError
 from backend.contracts.common import ReviewDecisionType, ReviewStatus
 from backend.contracts.review_contracts import ReviewDecisionRequest
+from backend.database.models.client_schemas import ClientSchema
 from backend.review import review_service
+from backend.validation.transformations import apply_transformations_to_records
 
 
 @pytest.mark.asyncio
@@ -48,7 +50,8 @@ async def test_activation_service_marks_review_activated_and_is_idempotent(monke
     review = SimpleNamespace(
         review_id=review_id, validation_run_id=uuid4(), client_id=client_id,
         file_id=file_id, standard_version_id=uuid4(), expected_current_file_id=None,
-        proposed_schema=None, status=ReviewStatus.APPROVED_PENDING_ACTIVATION.value,
+        proposed_schema=None, proposed_transformations=None,
+        status=ReviewStatus.APPROVED_PENDING_ACTIVATION.value,
     )
     decision = SimpleNamespace(decision_id=decision_id, decision="APPROVED")
     db = SimpleNamespace(scalar=AsyncMock(side_effect=[review, decision]), flush=AsyncMock())
@@ -215,3 +218,374 @@ async def test_list_review_queue_includes_client_metadata():
     assert items[0].client_name == "Acme Corp"
     assert items[0].client_prefix == "ACME"
     assert items[0].filename == "ACME_customers.csv"
+
+
+@pytest.mark.asyncio
+async def test_activate_schema_change_only(monkeypatch):
+    client_id, file_id, review_id, decision_id, user_id = (uuid4() for _ in range(5))
+    standard_id, run_id = uuid4(), uuid4()
+    review = SimpleNamespace(
+        review_id=review_id, validation_run_id=run_id, client_id=client_id,
+        file_id=file_id, standard_version_id=standard_id,
+        expected_current_file_id=None,
+        proposed_schema={"client_prefix": "ACME", "columns": [{"name": "City", "data_type": "string", "position": 0}]},
+        proposed_transformations=None,
+        expected_schema_version=1,
+        status=ReviewStatus.APPROVED_PENDING_ACTIVATION.value,
+    )
+    decision = SimpleNamespace(decision_id=decision_id, decision="APPROVED")
+    accepted = SimpleNamespace(
+        version=1, schema_json={}, transformations_json={}, source_file_id=None, updated_by=None
+    )
+    uploaded = SimpleNamespace(
+        content=BytesIO(b"City\nchennai\n"),
+        file_format="CSV", filename="test.csv",
+    )
+    db = SimpleNamespace(
+        scalar=AsyncMock(side_effect=[review, decision, accepted]),
+        get=AsyncMock(return_value=SimpleNamespace(file_id=file_id)),
+        flush=AsyncMock(),
+    )
+    activate = AsyncMock()
+    persist = AsyncMock(return_value=2)
+    audit = AsyncMock()
+    get_file = AsyncMock(return_value=uploaded)
+    extract = AsyncMock(return_value={
+        "extraction_status": "clean",
+        "columns": [{"name": "City", "position": 0}],
+        "records": [{"City": "chennai"}, {"City": "delhi"}],
+        "total_records": 2,
+    })
+    model_validate = Mock(return_value=SimpleNamespace(model_dump=lambda mode: {"client_prefix": "ACME", "columns": []}))
+
+    monkeypatch.setattr(review_service, "activate_approved_file_version", activate)
+    monkeypatch.setattr(review_service, "persist_records", persist)
+    monkeypatch.setattr(review_service, "record_audit_event", audit)
+    monkeypatch.setattr(review_service, "get_file", get_file)
+    monkeypatch.setattr(review_service, "extract_file_data", extract)
+    monkeypatch.setattr(review_service.FileSchema, "model_validate", model_validate)
+
+    result = await review_service.activate_review(db, review_id, activated_by=user_id)
+
+    assert result.status == ReviewStatus.ACTIVATED.value
+    activate.assert_awaited_once()
+    persist.assert_awaited_once()
+    assert accepted.schema_json == {"client_prefix": "ACME", "columns": []}
+    assert accepted.transformations_json == {}
+    assert accepted.version == 2
+    assert accepted.source_file_id == file_id
+    assert accepted.updated_by == user_id
+
+
+@pytest.mark.asyncio
+async def test_activate_transformation_change_only(monkeypatch):
+    client_id, file_id, review_id, decision_id, user_id = (uuid4() for _ in range(5))
+    standard_id, run_id = uuid4(), uuid4()
+    review = SimpleNamespace(
+        review_id=review_id, validation_run_id=run_id, client_id=client_id,
+        file_id=file_id, standard_version_id=standard_id,
+        expected_current_file_id=None,
+        proposed_schema=None,
+        proposed_transformations={"City": "uppercase", "Customer_Name": "uppercase"},
+        expected_schema_version=None,
+        status=ReviewStatus.APPROVED_PENDING_ACTIVATION.value,
+    )
+    decision = SimpleNamespace(decision_id=decision_id, decision="APPROVED")
+    accepted = SimpleNamespace(
+        version=1, schema_json={"client_prefix": "ACME", "columns": []},
+        transformations_json={}, source_file_id=None, updated_by=None
+    )
+    uploaded = SimpleNamespace(
+        content=BytesIO(b"City,Customer_Name\nchennai,tara\n"),
+        file_format="CSV", filename="test.csv",
+    )
+    db = SimpleNamespace(
+        scalar=AsyncMock(side_effect=[review, decision, accepted]),
+        get=AsyncMock(return_value=SimpleNamespace(file_id=file_id)),
+        flush=AsyncMock(),
+    )
+    activate = AsyncMock()
+    persist = AsyncMock(return_value=2)
+    audit = AsyncMock()
+    get_file = AsyncMock(return_value=uploaded)
+    extract = AsyncMock(return_value={
+        "extraction_status": "clean",
+        "columns": [{"name": "City", "position": 0}, {"name": "Customer_Name", "position": 1}],
+        "records": [{"City": "chennai", "Customer_Name": "tara"}, {"City": "delhi", "Customer_Name": "dev"}],
+        "total_records": 2,
+    })
+
+    monkeypatch.setattr(review_service, "activate_approved_file_version", activate)
+    monkeypatch.setattr(review_service, "persist_records", persist)
+    monkeypatch.setattr(review_service, "record_audit_event", audit)
+    monkeypatch.setattr(review_service, "get_file", get_file)
+    monkeypatch.setattr(review_service, "extract_file_data", extract)
+
+    result = await review_service.activate_review(db, review_id, activated_by=user_id)
+
+    assert result.status == ReviewStatus.ACTIVATED.value
+    activate.assert_awaited_once()
+    persist.assert_awaited_once()
+    persisted_records = persist.call_args.kwargs["records"]
+    assert persisted_records == [
+        {"City": "CHENNAI", "Customer_Name": "TARA"},
+        {"City": "DELHI", "Customer_Name": "DEV"},
+    ]
+    assert accepted.transformations_json == {"City": "uppercase", "Customer_Name": "uppercase"}
+    assert accepted.schema_json == {"client_prefix": "ACME", "columns": []}
+    assert accepted.version == 2
+
+
+@pytest.mark.asyncio
+async def test_activate_both_schema_and_transformation_changes(monkeypatch):
+    client_id, file_id, review_id, decision_id, user_id = (uuid4() for _ in range(5))
+    standard_id, run_id = uuid4(), uuid4()
+    review = SimpleNamespace(
+        review_id=review_id, validation_run_id=run_id, client_id=client_id,
+        file_id=file_id, standard_version_id=standard_id,
+        expected_current_file_id=None,
+        proposed_schema={"client_prefix": "ACME", "columns": [{"name": "City", "data_type": "string", "position": 0}]},
+        proposed_transformations={"City": "uppercase"},
+        expected_schema_version=1,
+        status=ReviewStatus.APPROVED_PENDING_ACTIVATION.value,
+    )
+    decision = SimpleNamespace(decision_id=decision_id, decision="APPROVED")
+    accepted = SimpleNamespace(
+        version=1, schema_json={}, transformations_json={}, source_file_id=None, updated_by=None
+    )
+    uploaded = SimpleNamespace(
+        content=BytesIO(b"City\nchennai\n"),
+        file_format="CSV", filename="test.csv",
+    )
+    db = SimpleNamespace(
+        scalar=AsyncMock(side_effect=[review, decision, accepted]),
+        get=AsyncMock(return_value=SimpleNamespace(file_id=file_id)),
+        flush=AsyncMock(),
+    )
+    activate = AsyncMock()
+    persist = AsyncMock(return_value=1)
+    audit = AsyncMock()
+    get_file = AsyncMock(return_value=uploaded)
+    extract = AsyncMock(return_value={
+        "extraction_status": "clean",
+        "columns": [{"name": "City", "position": 0}],
+        "records": [{"City": "chennai"}],
+        "total_records": 1,
+    })
+    model_validate = Mock(return_value=SimpleNamespace(model_dump=lambda mode: {"client_prefix": "ACME", "columns": []}))
+
+    monkeypatch.setattr(review_service, "activate_approved_file_version", activate)
+    monkeypatch.setattr(review_service, "persist_records", persist)
+    monkeypatch.setattr(review_service, "record_audit_event", audit)
+    monkeypatch.setattr(review_service, "get_file", get_file)
+    monkeypatch.setattr(review_service, "extract_file_data", extract)
+    monkeypatch.setattr(review_service.FileSchema, "model_validate", model_validate)
+
+    result = await review_service.activate_review(db, review_id, activated_by=user_id)
+
+    assert result.status == ReviewStatus.ACTIVATED.value
+    assert accepted.schema_json == {"client_prefix": "ACME", "columns": []}
+    assert accepted.transformations_json == {"City": "uppercase"}
+    assert accepted.version == 2
+
+
+@pytest.mark.asyncio
+async def test_activate_neither_change_skips_processing(monkeypatch):
+    client_id, file_id, review_id, decision_id, user_id = (uuid4() for _ in range(5))
+    standard_id, run_id = uuid4(), uuid4()
+    review = SimpleNamespace(
+        review_id=review_id, validation_run_id=run_id, client_id=client_id,
+        file_id=file_id, standard_version_id=standard_id,
+        expected_current_file_id=None,
+        proposed_schema=None,
+        proposed_transformations=None,
+        expected_schema_version=None,
+        status=ReviewStatus.APPROVED_PENDING_ACTIVATION.value,
+    )
+    decision = SimpleNamespace(decision_id=decision_id, decision="APPROVED")
+    db = SimpleNamespace(
+        scalar=AsyncMock(side_effect=[review, decision]),
+        flush=AsyncMock(),
+    )
+    activate = AsyncMock()
+    persist = AsyncMock()
+    audit = AsyncMock()
+    get_file = AsyncMock()
+    extract = AsyncMock()
+
+    monkeypatch.setattr(review_service, "activate_approved_file_version", activate)
+    monkeypatch.setattr(review_service, "persist_records", persist)
+    monkeypatch.setattr(review_service, "record_audit_event", audit)
+    monkeypatch.setattr(review_service, "get_file", get_file)
+    monkeypatch.setattr(review_service, "extract_file_data", extract)
+
+    result = await review_service.activate_review(db, review_id, activated_by=user_id)
+
+    assert result.status == ReviewStatus.ACTIVATED.value
+    activate.assert_awaited_once()
+    persist.assert_not_awaited()
+    get_file.assert_not_awaited()
+    extract.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_activate_transformation_persists_all_records(monkeypatch):
+    client_id, file_id, review_id, decision_id, user_id = (uuid4() for _ in range(5))
+    standard_id, run_id = uuid4(), uuid4()
+    review = SimpleNamespace(
+        review_id=review_id, validation_run_id=run_id, client_id=client_id,
+        file_id=file_id, standard_version_id=standard_id,
+        expected_current_file_id=None,
+        proposed_schema=None,
+        proposed_transformations={"Phone": "remove_spaces"},
+        expected_schema_version=None,
+        status=ReviewStatus.APPROVED_PENDING_ACTIVATION.value,
+    )
+    decision = SimpleNamespace(decision_id=decision_id, decision="APPROVED")
+    accepted = SimpleNamespace(
+        version=1, schema_json={}, transformations_json={}, source_file_id=None, updated_by=None
+    )
+    uploaded = SimpleNamespace(
+        content=BytesIO(b"Phone\n9876500601\n9876500602\n"),
+        file_format="CSV", filename="test.csv",
+    )
+    records = [
+        {"Phone": "9876500601"},
+        {"Phone": "9876500602"},
+        {"Phone": "9876500603"},
+    ]
+    db = SimpleNamespace(
+        scalar=AsyncMock(side_effect=[review, decision, accepted]),
+        get=AsyncMock(return_value=SimpleNamespace(file_id=file_id)),
+        flush=AsyncMock(),
+    )
+    activate = AsyncMock()
+    persist = AsyncMock(return_value=3)
+    audit = AsyncMock()
+    get_file = AsyncMock(return_value=uploaded)
+    extract = AsyncMock(return_value={
+        "extraction_status": "clean",
+        "columns": [{"name": "Phone", "position": 0}],
+        "records": records,
+        "total_records": 3,
+    })
+
+    monkeypatch.setattr(review_service, "activate_approved_file_version", activate)
+    monkeypatch.setattr(review_service, "persist_records", persist)
+    monkeypatch.setattr(review_service, "record_audit_event", audit)
+    monkeypatch.setattr(review_service, "get_file", get_file)
+    monkeypatch.setattr(review_service, "extract_file_data", extract)
+
+    result = await review_service.activate_review(db, review_id, activated_by=user_id)
+
+    assert result.status == ReviewStatus.ACTIVATED.value
+    persisted_records = persist.call_args.kwargs["records"]
+    assert len(persisted_records) == 3
+    assert persisted_records == [
+        {"Phone": "9876500601"},
+        {"Phone": "9876500602"},
+        {"Phone": "9876500603"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_activate_transformation_leaves_original_columns_unchanged(monkeypatch):
+    client_id, file_id, review_id, decision_id, user_id = (uuid4() for _ in range(5))
+    standard_id, run_id = uuid4(), uuid4()
+    review = SimpleNamespace(
+        review_id=review_id, validation_run_id=run_id, client_id=client_id,
+        file_id=file_id, standard_version_id=standard_id,
+        expected_current_file_id=None,
+        proposed_schema=None,
+        proposed_transformations={"City": "uppercase"},
+        expected_schema_version=None,
+        status=ReviewStatus.APPROVED_PENDING_ACTIVATION.value,
+    )
+    decision = SimpleNamespace(decision_id=decision_id, decision="APPROVED")
+    accepted = SimpleNamespace(
+        version=1, schema_json={}, transformations_json={}, source_file_id=None, updated_by=None
+    )
+    uploaded = SimpleNamespace(
+        content=BytesIO(b"City,Phone\nchennai,001101\n"),
+        file_format="CSV", filename="test.csv",
+    )
+    records = [{"City": "chennai", "Phone": "001101"}]
+    db = SimpleNamespace(
+        scalar=AsyncMock(side_effect=[review, decision, accepted]),
+        get=AsyncMock(return_value=SimpleNamespace(file_id=file_id)),
+        flush=AsyncMock(),
+    )
+    activate = AsyncMock()
+    persist = AsyncMock(return_value=1)
+    audit = AsyncMock()
+    get_file = AsyncMock(return_value=uploaded)
+    extract = AsyncMock(return_value={
+        "extraction_status": "clean",
+        "columns": [{"name": "City", "position": 0}, {"name": "Phone", "position": 1}],
+        "records": records,
+        "total_records": 1,
+    })
+
+    monkeypatch.setattr(review_service, "activate_approved_file_version", activate)
+    monkeypatch.setattr(review_service, "persist_records", persist)
+    monkeypatch.setattr(review_service, "record_audit_event", audit)
+    monkeypatch.setattr(review_service, "get_file", get_file)
+    monkeypatch.setattr(review_service, "extract_file_data", extract)
+
+    result = await review_service.activate_review(db, review_id, activated_by=user_id)
+
+    assert result.status == ReviewStatus.ACTIVATED.value
+    persisted_records = persist.call_args.kwargs["records"]
+    assert persisted_records == [{"City": "CHENNAI", "Phone": "001101"}]
+
+
+@pytest.mark.asyncio
+async def test_activate_persistence_failure_does_not_activate_review(monkeypatch):
+    client_id, file_id, review_id, decision_id, user_id = (uuid4() for _ in range(5))
+    standard_id, run_id = uuid4(), uuid4()
+    review = SimpleNamespace(
+        review_id=review_id, validation_run_id=run_id, client_id=client_id,
+        file_id=file_id, standard_version_id=standard_id,
+        expected_current_file_id=None,
+        proposed_schema=None,
+        proposed_transformations={"City": "uppercase"},
+        expected_schema_version=None,
+        status=ReviewStatus.APPROVED_PENDING_ACTIVATION.value,
+    )
+    decision = SimpleNamespace(decision_id=decision_id, decision="APPROVED")
+    accepted = SimpleNamespace(
+        version=1, schema_json={}, transformations_json={}, source_file_id=None, updated_by=None
+    )
+    uploaded = SimpleNamespace(
+        content=BytesIO(b"City\nchennai\n"),
+        file_format="CSV", filename="test.csv",
+    )
+    db = SimpleNamespace(
+        scalar=AsyncMock(side_effect=[review, decision, accepted]),
+        get=AsyncMock(return_value=SimpleNamespace(file_id=file_id)),
+        flush=AsyncMock(),
+    )
+    activate = AsyncMock()
+    persist = AsyncMock(side_effect=RuntimeError("storage write failed"))
+    audit = AsyncMock()
+    get_file = AsyncMock(return_value=uploaded)
+    extract = AsyncMock(return_value={
+        "extraction_status": "clean",
+        "columns": [{"name": "City", "position": 0}],
+        "records": [{"City": "chennai"}],
+        "total_records": 1,
+    })
+
+    monkeypatch.setattr(review_service, "activate_approved_file_version", activate)
+    monkeypatch.setattr(review_service, "persist_records", persist)
+    monkeypatch.setattr(review_service, "record_audit_event", audit)
+    monkeypatch.setattr(review_service, "get_file", get_file)
+    monkeypatch.setattr(review_service, "extract_file_data", extract)
+
+    with pytest.raises(RuntimeError, match="storage write failed"):
+        await review_service.activate_review(db, review_id, activated_by=user_id)
+
+    activate.assert_awaited_once()
+    persist.assert_awaited_once()
+    # Review status must not be ACTIVATED since activation happens after persist
+    assert review.status != ReviewStatus.ACTIVATED.value

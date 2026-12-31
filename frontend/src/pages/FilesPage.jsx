@@ -1,5 +1,9 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { apiRequest, downloadProtectedFile } from "../api/client.js";
+import FilesSearchFilter, {
+  formatUploadDate,
+  getFileActions,
+} from "../components/FilesSearchFilter.jsx";
 import {
   ArrowUpFromLineIcon,
   PlusIcon,
@@ -50,7 +54,28 @@ export default function FilesPage({
   const [uploadFileObj, setUploadFileObj] = useState(null);
   const [dragging, setDragging] = useState(false);
   const [statusFilter, setStatusFilter] = useState("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedFileIds, setSelectedFileIds] = useState([]);
+  const [selectedStatuses, setSelectedStatuses] = useState([]);
+  const [selectedDates, setSelectedDates] = useState([]);
+  const [selectedActions, setSelectedActions] = useState([]);
   const [versionModal, setVersionModal] = useState(null);
+
+  useEffect(() => {
+    setSelectedFileIds([]);
+    setSelectedStatuses([]);
+    setSelectedDates([]);
+    setSelectedActions([]);
+    setSearchQuery("");
+  }, [clientId]);
+
+  function clearAllFilters() {
+    setSearchQuery("");
+    setSelectedFileIds([]);
+    setSelectedStatuses([]);
+    setSelectedDates([]);
+    setSelectedActions([]);
+  }
 
   const sortedClients = useMemo(
     () =>
@@ -61,18 +86,77 @@ export default function FilesPage({
   );
 
   const filteredFiles = useMemo(() => {
-    if (statusFilter === "all") return files;
-    if (statusFilter === "active") {
-      return files.filter((f) => f.file_status === "PROCESSED" || f.file_status === "APPROVED");
-    }
-    if (statusFilter === "pending") {
-      return files.filter((f) => f.file_status === "PENDING_REVIEW" || f.file_status === "UPLOADED");
-    }
-    if (statusFilter === "rejected") {
-      return files.filter((f) => f.file_status === "REJECTED" || f.file_status === "FAILED");
-    }
-    return files.filter((f) => f.file_status === "DELETED");
-  }, [files, statusFilter]);
+    const query = searchQuery.trim().toLowerCase();
+
+    return files.filter((file) => {
+      if (statusFilter === "active") {
+        if (file.file_status !== "PROCESSED" && file.file_status !== "APPROVED") {
+          return false;
+        }
+      } else if (statusFilter === "pending") {
+        if (file.file_status !== "PENDING_REVIEW" && file.file_status !== "UPLOADED") {
+          return false;
+        }
+      } else if (statusFilter === "rejected") {
+        if (file.file_status !== "REJECTED" && file.file_status !== "FAILED") {
+          return false;
+        }
+      } else if (statusFilter === "deleted") {
+        if (file.file_status !== "DELETED") {
+          return false;
+        }
+      }
+
+      if (selectedFileIds.length > 0 && !selectedFileIds.includes(file.file_id)) {
+        return false;
+      }
+
+      if (selectedStatuses.length > 0 && !selectedStatuses.includes(file.file_status)) {
+        return false;
+      }
+
+      if (selectedDates.length > 0) {
+        const uploadDate = formatUploadDate(file.uploaded_at);
+        if (!selectedDates.includes(uploadDate)) {
+          return false;
+        }
+      }
+
+      const fileActions = getFileActions(file, isAdmin);
+      if (
+        selectedActions.length > 0 &&
+        !fileActions.some((action) => selectedActions.includes(action))
+      ) {
+        return false;
+      }
+
+      if (query) {
+        const uploadedText = file.uploaded_at
+          ? new Date(file.uploaded_at).toLocaleString().toLowerCase()
+          : "";
+        const matches =
+          file.filename.toLowerCase().includes(query) ||
+          (file.file_format || "").toLowerCase().includes(query) ||
+          (file.file_status || "").toLowerCase().includes(query) ||
+          uploadedText.includes(query) ||
+          fileActions.some((action) => action.toLowerCase().includes(query));
+        if (!matches) {
+          return false;
+        }
+      }
+
+      return true;
+    });
+  }, [
+    files,
+    statusFilter,
+    searchQuery,
+    selectedFileIds,
+    selectedStatuses,
+    selectedDates,
+    selectedActions,
+    isAdmin,
+  ]);
 
   async function handleCreateSubmit(event) {
     event.preventDefault();
@@ -289,25 +373,23 @@ export default function FilesPage({
               {filteredFiles.length}
             </span>
           </h2>
-          <div className="filter-tabs" role="tablist" aria-label="Filter files by status">
-            {[
-              { id: "all", label: "All" },
-              { id: "active", label: "Processed" },
-              { id: "pending", label: "Pending" },
-              { id: "rejected", label: "Rejected / Failed" },
-              ...(isAdmin ? [{ id: "deleted", label: "Deleted" }] : []),
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={statusFilter === tab.id}
-                className={`filter-tab ${statusFilter === tab.id ? "active" : ""}`}
-                onClick={() => setStatusFilter(tab.id)}
-              >
-                {tab.label}
-              </button>
-            ))}
+          <div className="files-toolbar-right">
+            <FilesSearchFilter
+              files={files}
+              isAdmin={isAdmin}
+              searchQuery={searchQuery}
+              onSearchChange={setSearchQuery}
+              selectedFileIds={selectedFileIds}
+              onChangeFileIds={setSelectedFileIds}
+              selectedStatuses={selectedStatuses}
+              onChangeStatuses={setSelectedStatuses}
+              selectedDates={selectedDates}
+              onChangeDates={setSelectedDates}
+              selectedActions={selectedActions}
+              onChangeActions={setSelectedActions}
+              onClearAll={clearAllFilters}
+            />
+            {/* status tabs removed; filtering handled by search/filter */}
           </div>
         </div>
 
@@ -319,7 +401,18 @@ export default function FilesPage({
         ) : filteredFiles.length === 0 ? (
           <div className="empty-state">
             <strong>No files in this view</strong>
-            <span>Upload a CSV or XLSX file, or adjust the status filter.</span>
+            <span>Upload a CSV or XLSX file, or adjust your search and filters.</span>
+            {(searchQuery ||
+              selectedFileIds.length > 0 ||
+              selectedStatuses.length > 0 ||
+              selectedDates.length > 0 ||
+              selectedActions.length > 0) && (
+              <div style={{ marginTop: 12 }}>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={clearAllFilters}>
+                  Clear search &amp; filters
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div className="table-card">

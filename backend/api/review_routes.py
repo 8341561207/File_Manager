@@ -11,7 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.access_control.permissions import require_permission
 from backend.audit.audit_service import list_audit_events, record_audit_event
 from backend.contracts.common import ReviewStatus, SharedContract
-from backend.contracts.review_contracts import ReviewDecisionRequest, ReviewDecisionResponse, ReviewItem
+from backend.contracts.review_contracts import (
+    ReviewDecisionRequest,
+    ReviewDecisionResponse,
+    ReviewItem,
+    ReviewPreviewResponse,
+)
 from backend.core.exceptions import (
     FileVersionNotEligibleError,
     FileVersionNotFoundError,
@@ -24,7 +29,12 @@ from backend.database.models.clients import Client
 from backend.database.models.files import File
 from backend.database.models.reviews import Review
 from backend.database.session import get_db
-from backend.review.review_service import activate_review, decide_review, list_review_queue
+from backend.review.review_service import (
+    activate_review,
+    decide_review,
+    get_review_preview,
+    list_review_queue,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -56,6 +66,22 @@ async def review_queue(
     return await list_review_queue(db, client_id=client_id)
 
 
+@router.get("/{review_id}/preview", response_model=ReviewPreviewResponse)
+async def review_preview(
+    review_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    _user=Depends(require_permission("reviews:read")),
+):
+    try:
+        return await get_review_preview(db, review_id)
+    except ReviewNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except FileVersionNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except StorageError as exc:
+        raise HTTPException(status_code=503, detail="Stored file preview could not be loaded.") from exc
+
+
 @router.post("/{review_id}/decision", response_model=ReviewDecisionResponse)
 async def submit_review_decision(
     review_id: UUID,
@@ -71,6 +97,9 @@ async def submit_review_decision(
     except ReviewNotFoundError as exc:
         await db.rollback()
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except (ReviewConflictError, FileVersionNotEligibleError) as exc:
         await db.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -89,14 +118,24 @@ async def submit_review_decision(
         response.review_status = ReviewStatus.ACTIVATED
         return response
     except StaleFileVersionError as exc:
+        captured_client_id = None
+        captured_file_id = None
+        try:
+            pre_review = await db.get(Review, review_id)
+            if pre_review is not None:
+                captured_client_id = pre_review.client_id
+                captured_file_id = pre_review.file_id
+        except Exception:
+            pass
         await db.rollback()
         review = await db.get(Review, review_id)
         if review is not None:
             review.status = ReviewStatus.STALE_CONFLICT.value
-            await record_audit_event(db, actor_user_id=user.id, client_id=review.client_id,
-                                     action="review.stale_conflict", entity_type="review",
-                                     entity_id=review.review_id,
-                                     details={"file_id": str(review.file_id)})
+            if captured_client_id is not None:
+                await record_audit_event(db, actor_user_id=user.id, client_id=captured_client_id,
+                                         action="review.stale_conflict", entity_type="review",
+                                         entity_id=review_id,
+                                         details={"file_id": str(captured_file_id)})
             await db.commit()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (FileVersionNotEligibleError, FileVersionNotFoundError, ReviewConflictError) as exc:
@@ -141,15 +180,28 @@ async def retry_review_activation(
     except ReviewNotFoundError as exc:
         await db.rollback()
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except StaleFileVersionError as exc:
+        captured_client_id = None
+        captured_file_id = None
+        try:
+            pre_review = await db.get(Review, review_id)
+            if pre_review is not None:
+                captured_client_id = pre_review.client_id
+                captured_file_id = pre_review.file_id
+        except Exception:
+            pass
         await db.rollback()
         review = await db.get(Review, review_id)
         if review is not None:
             review.status = ReviewStatus.STALE_CONFLICT.value
-            await record_audit_event(db, actor_user_id=user.id, client_id=review.client_id,
-                                     action="review.stale_conflict", entity_type="review",
-                                     entity_id=review.review_id,
-                                     details={"file_id": str(review.file_id)})
+            if captured_client_id is not None:
+                await record_audit_event(db, actor_user_id=user.id, client_id=captured_client_id,
+                                         action="review.stale_conflict", entity_type="review",
+                                         entity_id=review_id,
+                                         details={"file_id": str(captured_file_id)})
             await db.commit()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (FileVersionNotEligibleError, FileVersionNotFoundError, ReviewConflictError) as exc:

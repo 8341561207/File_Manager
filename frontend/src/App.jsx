@@ -208,7 +208,7 @@ export default function App() {
     }
   }
 
-  async function handleDecideReview(review, decision, reason) {
+  async function handleDecideReview(review, decision, reason, transformations) {
     setBusy(true);
     clearAlerts();
     try {
@@ -225,6 +225,9 @@ export default function App() {
           (decision === "APPROVED"
             ? "Approved in the review workspace."
             : "Rejected in the review workspace."),
+        ...(decision === "APPROVED" && transformations
+          ? { transformations }
+          : {}),
       };
       await apiRequest(`/reviews/${review.review_id}/decision`, {
         token,
@@ -234,15 +237,17 @@ export default function App() {
       setNotice(
         decision === "REJECTED"
           ? "Changes rejected. The uploaded file was removed from storage."
-          : "Changes accepted. The client schema was updated and the file was processed."
+          : "Changes accepted. The client schema and column transformations were saved and the file was processed."
       );
       await Promise.all([
         loadReviews(),
         review.client_id === clientId ? loadFiles(clientId, isAdmin) : Promise.resolve(),
         isAdmin ? loadAuditEvents().catch(() => {}) : Promise.resolve(),
       ]);
+      return true;
     } catch (err) {
       fail(err);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -505,6 +510,7 @@ export default function App() {
 
           {tab === "reviews" && (
             <ReviewPage
+              token={token}
               clients={clients}
               reviews={reviews}
               busy={busy}

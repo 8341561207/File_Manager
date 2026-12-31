@@ -40,6 +40,7 @@ from backend.validation.semantic_matcher import (
     analyze_ingestion_schema,
 )
 from backend.validation.structural_validator import compare_schemas
+from backend.validation.transformations import apply_transformations_to_records
 
 
 logger = logging.getLogger(__name__)
@@ -557,7 +558,11 @@ async def process_partner_upload(
     current_schema = FileSchema.model_validate(accepted.schema_json)
     structural_issues = await compare_schemas(current_schema, submitted_schema)
     if not structural_issues:
-        await persist_records(db, client_id=client_id, file_id=file_id, records=records)
+        transformed_records = apply_transformations_to_records(
+            records,
+            accepted.transformations_json,
+        )
+        await persist_records(db, client_id=client_id, file_id=file_id, records=transformed_records)
         await _activate_version(db, logical, version)
         file.file_status = "PROCESSED"
         await record_audit_event(
