@@ -41,6 +41,24 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/reviews", tags=["reviews"])
 
 
+async def _mark_review_stale(db: AsyncSession, review_id: UUID, *, actor_user_id: UUID) -> None:
+    await db.rollback()
+    review = await db.get(Review, review_id)
+    if review is None:
+        return
+    review.status = ReviewStatus.STALE_CONFLICT.value
+    await record_audit_event(
+        db,
+        actor_user_id=actor_user_id,
+        client_id=review.client_id,
+        action="review.stale_conflict",
+        entity_type="review",
+        entity_id=review_id,
+        details={"file_id": str(review.file_id)},
+    )
+    await db.commit()
+
+
 class AuditEventResponse(SharedContract):
     model_config = ConfigDict(from_attributes=True)
     audit_id: UUID
@@ -91,8 +109,9 @@ async def submit_review_decision(
 ):
     if payload.review_id != review_id:
         raise HTTPException(status_code=400, detail="Path review_id does not match the request.")
+    actor_user_id = user.id
     try:
-        response = await decide_review(db, payload, reviewed_by=user.id)
+        response = await decide_review(db, payload, reviewed_by=actor_user_id)
         await db.commit()
     except ReviewNotFoundError as exc:
         await db.rollback()
@@ -113,30 +132,12 @@ async def submit_review_decision(
     if response.decision.value == "REJECTED":
         return response
     try:
-        review = await activate_review(db, review_id, activated_by=user.id)
+        review = await activate_review(db, review_id, activated_by=actor_user_id)
         await db.commit()
         response.review_status = ReviewStatus.ACTIVATED
         return response
     except StaleFileVersionError as exc:
-        captured_client_id = None
-        captured_file_id = None
-        try:
-            pre_review = await db.get(Review, review_id)
-            if pre_review is not None:
-                captured_client_id = pre_review.client_id
-                captured_file_id = pre_review.file_id
-        except Exception:
-            pass
-        await db.rollback()
-        review = await db.get(Review, review_id)
-        if review is not None:
-            review.status = ReviewStatus.STALE_CONFLICT.value
-            if captured_client_id is not None:
-                await record_audit_event(db, actor_user_id=user.id, client_id=captured_client_id,
-                                         action="review.stale_conflict", entity_type="review",
-                                         entity_id=review_id,
-                                         details={"file_id": str(captured_file_id)})
-            await db.commit()
+        await _mark_review_stale(db, review_id, actor_user_id=actor_user_id)
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (FileVersionNotEligibleError, FileVersionNotFoundError, ReviewConflictError) as exc:
         await db.rollback()
@@ -146,7 +147,7 @@ async def submit_review_decision(
         review = await db.get(Review, review_id)
         if review is not None:
             review.status = ReviewStatus.ACTIVATION_FAILED.value
-            await record_audit_event(db, actor_user_id=user.id, client_id=review.client_id,
+            await record_audit_event(db, actor_user_id=actor_user_id, client_id=review.client_id,
                                      action="review.activation_failed", entity_type="review",
                                      entity_id=review.review_id,
                                      details={"file_id": str(review.file_id)})
@@ -161,8 +162,9 @@ async def retry_review_activation(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_permission("reviews:decide")),
 ):
+    actor_user_id = user.id
     try:
-        review = await activate_review(db, review_id, activated_by=user.id)
+        review = await activate_review(db, review_id, activated_by=actor_user_id)
         await db.commit()
         client = await db.get(Client, review.client_id)
         file = await db.get(File, review.file_id)
@@ -184,25 +186,7 @@ async def retry_review_activation(
         await db.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except StaleFileVersionError as exc:
-        captured_client_id = None
-        captured_file_id = None
-        try:
-            pre_review = await db.get(Review, review_id)
-            if pre_review is not None:
-                captured_client_id = pre_review.client_id
-                captured_file_id = pre_review.file_id
-        except Exception:
-            pass
-        await db.rollback()
-        review = await db.get(Review, review_id)
-        if review is not None:
-            review.status = ReviewStatus.STALE_CONFLICT.value
-            if captured_client_id is not None:
-                await record_audit_event(db, actor_user_id=user.id, client_id=captured_client_id,
-                                         action="review.stale_conflict", entity_type="review",
-                                         entity_id=review_id,
-                                         details={"file_id": str(captured_file_id)})
-            await db.commit()
+        await _mark_review_stale(db, review_id, actor_user_id=actor_user_id)
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (FileVersionNotEligibleError, FileVersionNotFoundError, ReviewConflictError) as exc:
         await db.rollback()
@@ -212,7 +196,7 @@ async def retry_review_activation(
         review = await db.get(Review, review_id)
         if review is not None:
             review.status = ReviewStatus.ACTIVATION_FAILED.value
-            await record_audit_event(db, actor_user_id=user.id, client_id=review.client_id,
+            await record_audit_event(db, actor_user_id=actor_user_id, client_id=review.client_id,
                                      action="review.activation_failed", entity_type="review",
                                      entity_id=review.review_id,
                                      details={"file_id": str(review.file_id)})

@@ -42,7 +42,7 @@ On macOS/Linux use `.venv/bin/python` instead of `.venv/Scripts/python.exe`.
 
 ```bash
 uv run alembic upgrade head
-uv run uvicorn backend.main:app --reload
+uv run uvicorn backend.main:app --reload --loop backend.main:selector_event_loop
 ```
 
 Health endpoint: `http://127.0.0.1:8000/health`. Interactive API docs are at

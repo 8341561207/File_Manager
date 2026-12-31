@@ -18,6 +18,11 @@ from backend.api.user_routes import router as user_router
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
+
+def selector_event_loop() -> asyncio.AbstractEventLoop:
+    return asyncio.SelectorEventLoop()
+
+
 app = FastAPI(
     title="Client-Based File Structure Validation API",
     version="0.1.0",

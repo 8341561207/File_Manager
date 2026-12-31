@@ -267,6 +267,18 @@ export default function App() {
         review.client_id === clientId ? loadFiles(clientId, isAdmin) : Promise.resolve(),
       ]);
     } catch (err) {
+      if (err.status === 409) {
+        try {
+          await loadReviews();
+        } catch (refreshError) {
+          fail(
+            new Error(
+              `${err.message} (Could not refresh the review queue: ${refreshError.message})`
+            )
+          );
+          return;
+        }
+      }
       fail(err);
     } finally {
       setBusy(false);

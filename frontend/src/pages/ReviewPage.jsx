@@ -6,6 +6,10 @@ import {
   applyColumnTransformation,
   DEFAULT_TRANSFORMATION_OPTIONS,
 } from "../utils/transformations.js";
+import {
+  getReviewIssueExplanation,
+  getReviewIssueTitle,
+} from "../utils/reviewIssueText.js";
 
 function HighlightedSummary({ text }) {
   return text.split(/(\*\*[^*]+\*\*)/g).map((part, index) => {
@@ -57,6 +61,7 @@ export default function ReviewPage({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState("");
   const [columnTransforms, setColumnTransforms] = useState({});
+  const [previewReloadKey, setPreviewReloadKey] = useState(0);
 
   const clientById = useMemo(
     () => new Map(clients.map((client) => [client.client_id, client])),
@@ -84,6 +89,8 @@ export default function ReviewPage({
       return;
     }
     let cancelled = false;
+    setPreview(null);
+    setColumnTransforms({});
     setPreviewLoading(true);
     setPreviewError("");
     apiRequest(`/reviews/${activeReviewId}/preview`, { token })
@@ -103,7 +110,7 @@ export default function ReviewPage({
     return () => {
       cancelled = true;
     };
-  }, [activeReviewId, token]);
+  }, [activeReviewId, token, previewReloadKey]);
 
   function resolveClientLabel(review) {
     const fallback = clientById.get(review.client_id);
@@ -139,6 +146,12 @@ export default function ReviewPage({
     );
     const detailIssues = activeReview.issues.filter(
       (issue) => issue.issue_type !== "SCHEMA_CHANGE_SUMMARY"
+    );
+    const semanticSuggestions = detailIssues.filter(
+      (issue) => issue.issue_type === "SEMANTIC_MATCH_SUGGESTION"
+    );
+    const otherDetailIssues = detailIssues.filter(
+      (issue) => issue.issue_type !== "SEMANTIC_MATCH_SUGGESTION"
     );
     const activeTransformCount = Object.values(columnTransforms).filter(
       (id) => id && id !== "none"
@@ -212,6 +225,13 @@ export default function ReviewPage({
           ) : previewError ? (
             <div className="alert alert-error" role="alert">
               <span>{previewError}</span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setPreviewReloadKey((current) => current + 1)}
+              >
+                Retry preview
+              </button>
             </div>
           ) : !preview || preview.columns.length === 0 ? (
             <div className="empty-state">
@@ -301,65 +321,128 @@ export default function ReviewPage({
         {detailIssues.length > 0 && (
           <section className="surface-card" aria-label="Schema changes">
             <h2 className="section-title">Detected schema changes</h2>
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {detailIssues.map((issue) => (
-                <div className="issue-card" key={issue.issue_id}>
-                  <div className="issue-card-top">
-                    <span
-                      className="mono"
-                      style={{
-                        fontSize: 12,
-                        fontWeight: 500,
-                        color: issueTone(issue.issue_type),
-                      }}
-                    >
-                      {issue.issue_type}
-                    </span>
-                    {issue.confidence && (
-                      <span
-                        className={`badge ${
-                          issue.confidence === "High"
-                            ? "badge-success"
-                            : issue.confidence === "Medium"
-                              ? "badge-warning"
-                              : "badge-error"
-                        }`}
-                      >
-                        <span className="badge-dot" aria-hidden="true" />
-                        <span>{issue.confidence} confidence</span>
-                      </span>
-                    )}
-                  </div>
-
-                  {(issue.expected_column || issue.actual_column) && (
-                    <div className="issue-cols-grid">
-                      {issue.expected_column && (
-                        <div className="issue-col-pill">
-                          <span style={{ color: "var(--text-muted)" }}>Expected: </span>
-                          <span>
-                            {issue.expected_column}
-                            {issue.expected_data_type ? ` (${issue.expected_data_type})` : ""}
-                          </span>
-                        </div>
-                      )}
-                      {issue.actual_column && (
-                        <div className="issue-col-pill">
-                          <span style={{ color: "var(--text-muted)" }}>Actual: </span>
-                          <span>
-                            {issue.actual_column}
+            {semanticSuggestions.length > 0 && (
+              <div style={{ marginTop: 12 }}>
+                <h3 className="section-title">Possible column matches</h3>
+                <div className="table-card">
+                  <table className="data-table review-semantic-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">Expected column</th>
+                        <th scope="col">Uploaded column</th>
+                        <th scope="col">What this may mean</th>
+                        <th scope="col">Match likelihood</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {semanticSuggestions.map((issue) => (
+                        <tr key={issue.issue_id}>
+                          <td className="mono">
+                            {issue.expected_column || "—"}
+                            {issue.expected_data_type
+                              ? ` (${issue.expected_data_type})`
+                              : ""}
+                          </td>
+                          <td className="mono">
+                            {issue.actual_column || "—"}
                             {issue.actual_data_type ? ` (${issue.actual_data_type})` : ""}
-                          </span>
-                        </div>
+                          </td>
+                          <td>{getReviewIssueExplanation(issue)}</td>
+                          <td>
+                            {issue.confidence ? (
+                              <span
+                                className={`badge ${
+                                  issue.confidence === "High"
+                                    ? "badge-success"
+                                    : issue.confidence === "Medium"
+                                      ? "badge-warning"
+                                      : "badge-error"
+                                }`}
+                              >
+                                <span className="badge-dot" aria-hidden="true" />
+                                <span>{issue.confidence}</span>
+                              </span>
+                            ) : (
+                              "Not available"
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+            {otherDetailIssues.length > 0 && (
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 8,
+                  marginTop: 12,
+                }}
+              >
+                {otherDetailIssues.map((issue) => (
+                  <div className="issue-card" key={issue.issue_id}>
+                    <div className="issue-card-top">
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: 12,
+                          fontWeight: 500,
+                          color: issueTone(issue.issue_type),
+                        }}
+                      >
+                        {getReviewIssueTitle(issue)}
+                      </span>
+                      {issue.confidence && (
+                        <span
+                          className={`badge ${
+                            issue.confidence === "High"
+                              ? "badge-success"
+                              : issue.confidence === "Medium"
+                                ? "badge-warning"
+                                : "badge-error"
+                          }`}
+                        >
+                          <span className="badge-dot" aria-hidden="true" />
+                          <span>{issue.confidence} confidence</span>
+                        </span>
                       )}
                     </div>
-                  )}
 
-                  <p style={{ margin: 0, fontSize: 12, color: "var(--text-secondary)" }}>
-                    {issue.explanation}
-                  </p>
-                </div>
-              ))}
-            </div>
+                    {(issue.expected_column || issue.actual_column) && (
+                      <div className="issue-cols-grid">
+                        {issue.expected_column && (
+                          <div className="issue-col-pill">
+                            <span style={{ color: "var(--text-muted)" }}>Expected: </span>
+                            <span>
+                              {issue.expected_column}
+                              {issue.expected_data_type
+                                ? ` (${issue.expected_data_type})`
+                                : ""}
+                            </span>
+                          </div>
+                        )}
+                        {issue.actual_column && (
+                          <div className="issue-col-pill">
+                            <span style={{ color: "var(--text-muted)" }}>Actual: </span>
+                            <span>
+                              {issue.actual_column}
+                              {issue.actual_data_type ? ` (${issue.actual_data_type})` : ""}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <p style={{ margin: 0, fontSize: 12, color: "var(--text-secondary)" }}>
+                      {getReviewIssueExplanation(issue)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
         )}
 
@@ -398,7 +481,7 @@ export default function ReviewPage({
                 <button
                   type="button"
                   className="btn btn-primary"
-                  disabled={busy}
+                  disabled={busy || previewLoading || !preview || Boolean(previewError)}
                   onClick={async () => {
                     const ok = await onDecide(
                       activeReview,
