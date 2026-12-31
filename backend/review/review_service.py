@@ -7,7 +7,13 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.contracts.common import ReviewDecisionType, ReviewStatus, ValidationStatus
-from backend.contracts.review_contracts import ReviewDecisionRequest, ReviewDecisionResponse, ReviewItem
+from backend.contracts.review_contracts import (
+    ReviewDecisionRequest,
+    ReviewDecisionResponse,
+    ReviewItem,
+    ReviewPreviewResponse,
+    TransformationOption,
+)
 from backend.contracts.validation_contracts import ValidationIssue
 from backend.core.exceptions import ReviewConflictError, ReviewNotFoundError, StaleFileVersionError
 from backend.database.models.clients import Client
@@ -29,6 +35,11 @@ from backend.validation.extractor import (
 )
 import asyncio
 from backend.validation.schemas import FileSchema
+from backend.validation.transformations import (
+    apply_transformations_to_records,
+    list_transformation_options,
+    normalize_transformations,
+)
 
 
 async def create_review_for_validation(db: AsyncSession, run: ValidationRun) -> Review | None:
@@ -131,6 +142,55 @@ async def get_review(db: AsyncSession, review_id) -> Review:
     return review
 
 
+async def get_review_preview(db: AsyncSession, review_id) -> ReviewPreviewResponse:
+    review = await db.scalar(select(Review).where(Review.review_id == review_id))
+    if review is None:
+        raise ReviewNotFoundError("Review was not found.")
+    uploaded = await get_file(db, review.file_id, review.client_id)
+    try:
+        content = await asyncio.to_thread(uploaded.content.read)
+        extracted = await extract_file_data(
+            content,
+            uploaded.file_format,
+            filename=uploaded.filename,
+        )
+        require_unambiguous_extraction(extracted)
+    finally:
+        await asyncio.to_thread(uploaded.content.close)
+
+    records = extracted["records"]
+    columns = [c["name"] if isinstance(c, dict) else c for c in list(extracted.get("columns") or [])]
+    if not columns and records:
+        columns = list(records[0].keys())
+
+    stored: dict[str, str] = {}
+    if review.proposed_transformations is not None:
+        stored = dict(review.proposed_transformations)
+    else:
+        accepted = await db.scalar(
+            select(ClientSchema).where(ClientSchema.client_id == review.client_id)
+        )
+        if accepted is not None and accepted.transformations_json:
+            stored = dict(accepted.transformations_json)
+
+    # Keep only transformations whose column exists in the uploaded file.
+    col_set = set(columns)
+    filtered_stored = {
+        col: tid for col, tid in stored.items() if col in col_set
+    }
+
+    return ReviewPreviewResponse(
+        review_id=review.review_id,
+        columns=columns,
+        records=records[:5],
+        total_rows=len(records),
+        stored_transformations=filtered_stored,
+        available_transformations=[
+            TransformationOption(**opt) for opt in list_transformation_options()
+        ],
+    )
+
+
 async def decide_review(
     db: AsyncSession,
     request: ReviewDecisionRequest,
@@ -159,6 +219,12 @@ async def decide_review(
     if review.status != ReviewStatus.PENDING_REVIEW.value:
         raise ReviewConflictError("This review is no longer awaiting a decision.")
 
+    normalized_transformations = (
+        normalize_transformations(request.transformations)
+        if request.transformations is not None and request.decision == ReviewDecisionType.APPROVED
+        else None
+    )
+
     decision = ReviewDecision(
         decision_id=uuid4(),
         review_id=review.review_id,
@@ -181,7 +247,11 @@ async def decide_review(
             file.file_status = "REJECTED"
     else:
         review.status = ReviewStatus.APPROVED_PENDING_ACTIVATION.value
+        if normalized_transformations is not None:
+            review.proposed_transformations = normalized_transformations
     details = {"validation_run_id": str(review.validation_run_id), "file_id": str(review.file_id)}
+    if normalized_transformations:
+        details["transformations"] = normalized_transformations
     if request.decision == ReviewDecisionType.REJECTED:
         details["storage_object_deleted"] = storage_deleted
     await record_audit_event(
@@ -213,12 +283,17 @@ async def activate_review(db: AsyncSession, review_id, *, activated_by) -> Revie
                              ReviewStatus.ACTIVATION_FAILED.value,
                              ReviewStatus.ACTIVATED.value}:
         raise ReviewConflictError("This review is not eligible for activation.")
-    if review.proposed_schema is not None:
+    if review.proposed_schema is not None or review.proposed_transformations is not None:
         accepted = await db.scalar(select(ClientSchema).where(
             ClientSchema.client_id == review.client_id
         ).with_for_update())
-        if accepted is None or accepted.version != review.expected_schema_version:
-            raise StaleFileVersionError("The accepted client schema changed after this file entered review.")
+        if review.proposed_schema is not None:
+            if accepted is None:
+                raise StaleFileVersionError("The accepted client schema changed after this file entered review.")
+            if review.expected_schema_version is not None and accepted.version != review.expected_schema_version:
+                raise StaleFileVersionError("The accepted client schema changed after this file entered review.")
+        elif accepted is None:
+            raise StaleFileVersionError("No accepted client schema exists for this client.")
         uploaded = await get_file(db, review.file_id, review.client_id)
         try:
             content = await asyncio.to_thread(uploaded.content.read)
@@ -230,7 +305,15 @@ async def activate_review(db: AsyncSession, review_id, *, activated_by) -> Revie
             require_unambiguous_extraction(extracted)
         finally:
             await asyncio.to_thread(uploaded.content.close)
-        file_schema = FileSchema.model_validate(review.proposed_schema)
+        effective_transformations = (
+            review.proposed_transformations
+            if review.proposed_transformations is not None
+            else (accepted.transformations_json or {})
+        )
+        transformed_records = apply_transformations_to_records(
+            extracted["records"],
+            effective_transformations,
+        )
         await activate_approved_file_version(
             db,
             client_id=review.client_id,
@@ -242,9 +325,13 @@ async def activate_review(db: AsyncSession, review_id, *, activated_by) -> Revie
             db,
             client_id=review.client_id,
             file_id=review.file_id,
-            records=extracted["records"],
+            records=transformed_records,
         )
-        accepted.schema_json = file_schema.model_dump(mode="json")
+        if review.proposed_schema is not None:
+            file_schema = FileSchema.model_validate(review.proposed_schema)
+            accepted.schema_json = file_schema.model_dump(mode="json")
+        if review.proposed_transformations is not None:
+            accepted.transformations_json = dict(review.proposed_transformations)
         accepted.version += 1
         accepted.source_file_id = review.file_id
         accepted.updated_by = activated_by

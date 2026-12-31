@@ -842,6 +842,208 @@ button:disabled {
   color: var(--text-primary);
 }
 
+/* Files Search & Multi-Select Filter */
+.files-toolbar-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.files-search-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.files-search-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.files-search-icon {
+  position: absolute;
+  left: 10px;
+  color: var(--text-muted);
+  pointer-events: none;
+  display: inline-flex;
+}
+
+.files-search-input {
+  width: 240px;
+  height: 32px;
+  padding: 0 28px 0 30px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 120ms ease-out;
+}
+
+.files-search-input::placeholder {
+  color: var(--text-muted);
+}
+
+.files-search-input:focus {
+  border-color: var(--accent-primary);
+}
+
+.files-search-clear {
+  position: absolute;
+  right: 5px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.files-search-clear:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.files-filter-wrap {
+  position: relative;
+}
+
+.files-filter-btn {
+  height: 32px;
+  gap: 6px;
+}
+
+.files-filter-btn.active {
+  border-color: var(--accent-champagne);
+  color: var(--text-primary);
+}
+
+.filter-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-full);
+  background: rgba(216, 183, 140, 0.2);
+  color: var(--accent-champagne);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.files-filter-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 45;
+  width: 310px;
+  max-height: 440px;
+  overflow-y: auto;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.55);
+}
+
+.files-filter-popover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.files-filter-popover-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.files-filter-clear-btn {
+  font-size: 12px;
+  padding: 2px 6px;
+  color: var(--accent-champagne);
+}
+
+.files-filter-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.files-filter-select {
+  width: 100%;
+  height: 32px;
+  font-size: 12px;
+}
+
+.files-filter-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 120px;
+  overflow-y: auto;
+  padding: 6px;
+  background: var(--bg-backdrop);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+}
+
+.files-filter-check-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.files-filter-check-item:hover {
+  background: var(--bg-elevated);
+}
+
+.files-filter-check-item input[type="checkbox"] {
+  accent-color: var(--accent-champagne);
+  cursor: pointer;
+}
+
+.files-filter-item-count {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.files-filter-filename {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.files-filter-empty {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 4px;
+}
+
 /* Data Tables */
 .table-card {
   background: var(--bg-surface);
@@ -1145,6 +1347,53 @@ button:disabled {
 .review-decision-bar .input {
   flex: 1;
   min-width: 220px;
+}
+
+/* Review Detail Page & Column Transformations */
+.review-back-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.review-preview-table th {
+  vertical-align: top;
+}
+
+.col-transform-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 140px;
+}
+
+.col-transform-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  text-transform: none;
+  letter-spacing: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.col-transform-select {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 11px;
+  min-width: 130px;
+}
+
+.col-transform-select.active {
+  border-color: var(--accent-champagne);
+  color: var(--accent-champagne);
+}
+
+.cell-transformed {
+  color: var(--accent-champagne);
+  background: rgba(216, 183, 140, 0.05);
 }
 
 /* Alerts & Ambiguity Diagnostics */
